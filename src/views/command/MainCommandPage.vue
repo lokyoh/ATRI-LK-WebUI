@@ -7,22 +7,22 @@
     }"
   >
     <el-row :gutter="12" class="command-grid h-full">
+      <!-- 左列：这台机器人的身份卡与专项配置 -->
       <el-col :xs="24" :sm="24" :md="8" :span="8" class="left-column h-full">
         <div class="base-info h-full">
           <CommandLeftInfo class="h-full" />
         </div>
       </el-col>
-      <el-col :xs="24" :sm="24" :md="8" :span="8" class="middle-column h-full">
-        <div class="middle-info h-full">
-          <BotServiceManage />
+
+      <!-- 右列：全局配置 + LK 插件配置 -->
+      <el-col :xs="24" :sm="24" :md="16" :span="16" class="right-column h-full">
+        <div class="work-info h-full">
           <div class="global-info">
             <BotStatusConfig scope="global" />
           </div>
-        </div>
-      </el-col>
-      <el-col :xs="24" :sm="24" :md="8" :span="8" class="right-column h-full">
-        <div class="plugin-info h-full">
-          <LKPluginConfig />
+          <div class="plugin-info">
+            <LKPluginConfig class="h-full" />
+          </div>
         </div>
       </el-col>
     </el-row>
@@ -32,7 +32,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import CommandLeftInfo from '@/components/command/CommandLeftInfo.vue'
-import BotServiceManage from '@/components/command/BotServiceManage.vue'
 import BotStatusConfig from '@/components/command/BotStatusConfig.vue'
 import LKPluginConfig from '@/components/command/LKPluginConfig.vue'
 import { getContentViewportHeight } from '@/utils/utils'
@@ -66,14 +65,9 @@ onUnmounted(() => {
   justify-content: stretch;
 }
 
+/* 左列固定宽：身份卡内容宽度稳定，头像/统计不随窗口抖动 */
 .el-col.left-column {
-  flex: 0 1 340px;
-  width: auto;
-  max-width: none;
-}
-
-.el-col.middle-column {
-  flex: 0 1 400px;
+  flex: 0 0 420px;
   width: auto;
   max-width: none;
 }
@@ -82,33 +76,30 @@ onUnmounted(() => {
   flex: 1 1 0;
   width: auto;
   max-width: none;
-  min-width: 300px;
+  min-width: 0;
 }
 
-.base-info,
-.plugin-info {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  background: transparent;
-}
-
-.middle-info {
+.work-info {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  height: 100%;
   min-height: 0;
-  overflow-y: auto;
   padding: 0.125rem;
+  overflow-y: auto;
 }
 
-.middle-info .plugin-section {
-  flex: 1 0 auto;
-}
-
+/* 全局配置自适应内容高度；黑白名单列表很长时右列整体滚动 */
 .global-info {
-  min-height: 0;
   flex: 0 0 auto;
+}
+
+/* LK 插件配置吃掉剩余高度，内部自行滚动 */
+.plugin-info {
+  flex: 1 1 auto;
+  min-height: 320px;
+  display: flex;
+  flex-direction: column;
 }
 
 @media (max-width: 1024px) {
@@ -118,10 +109,9 @@ onUnmounted(() => {
   }
 
   .el-row.h-full,
+  .el-col.h-full,
   .el-col > div,
-  .base-info > *,
-  .middle-info > *,
-  .plugin-info > * {
+  .base-info > * {
     height: auto !important;
   }
 
@@ -136,24 +126,19 @@ onUnmounted(() => {
     min-width: 0;
   }
 
-  .middle-info {
+  .el-col.left-column,
+  .el-col.right-column {
+    margin-bottom: 0.75rem;
+  }
+
+  .work-info {
+    height: auto !important;
     overflow: visible;
     padding: 0;
   }
 
-  .base-info,
-  .middle-info,
-  .global-info,
   .plugin-info {
-    margin-bottom: 0.75rem;
-  }
-
-  .plugin-info :deep(.lk-plugin-config) {
-    min-height: 240px;
-  }
-
-  .global-info :deep(.status-config) {
-    margin-bottom: 0;
+    min-height: 320px;
   }
 }
 
