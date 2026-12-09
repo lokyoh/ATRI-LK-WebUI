@@ -6,8 +6,10 @@
         <p>管理账号资料、绑定关系与个人数据</p>
       </div>
       <div class="heading-total">
-        <span class="heading-total__value">{{ users.length }}</span>
-        <span class="heading-total__label">个账号</span>
+        <span class="heading-total__value">{{ primaryUsers.length }}</span>
+        <span class="heading-total__label"
+          >个主体 · {{ users.length - primaryUsers.length }} 小号</span
+        >
       </div>
     </div>
 
@@ -33,7 +35,7 @@
       type="info"
       :closable="false"
       show-icon
-      title="绑定账号会解析到主账号；数据、记忆与主人权限均以主账号为准。"
+      title="绑定账号会解析到主账号；数据、记忆与主人权限均以主账号为准。小号折叠在主账号行内，点行首箭头展开。"
     />
 
     <!-- 主内容 -->
@@ -42,13 +44,53 @@
         <el-config-provider :locale="zhCn">
           <el-table
             v-loading="loading"
-            :data="filteredUsers"
+            :data="primaryUsers"
             :row-class-name="rowClassName"
             empty-text="还没有 lkbot 用户"
             class="user-table"
             height="100%"
             :default-sort="{ prop: 'exp', order: 'descending' }"
           >
+            <!-- 小号折叠在主账号行内：主表只看独立主体 -->
+            <el-table-column type="expand" width="34">
+              <template #default="{ row }">
+                <div class="alts-expand">
+                  <div class="alts-expand__title">
+                    名下小号（{{ altsByMaster.get(row.id)?.length ?? 0 }}）
+                  </div>
+                  <el-table
+                    :data="altsByMaster.get(row.id) || []"
+                    size="small"
+                    class="alts-table"
+                    empty-text="这个主账号名下暂无绑定小号"
+                  >
+                    <el-table-column label="小号" min-width="200">
+                      <template #default="{ row: alt }">
+                        <span class="mono">{{ alt.name || '未命名用户' }}</span>
+                        <span class="alts-id mono">{{ alt.id }}</span>
+                      </template>
+                    </el-table-column>
+                    <el-table-column prop="level" label="等级" width="80" align="center" />
+                    <el-table-column prop="money" label="ATRI 币" width="110" align="right" />
+                    <el-table-column prop="love" label="好感度" width="90" align="right" />
+                    <el-table-column label="操作" width="150" align="center">
+                      <template #default="{ row: alt }">
+                        <el-button size="small" @click="openDetail(alt.id)">档案</el-button>
+                        <el-button
+                          size="small"
+                          link
+                          type="danger"
+                          :loading="pending.has(alt.id)"
+                          @click="handleUnbind(alt.id)"
+                        >
+                          解绑
+                        </el-button>
+                      </template>
+                    </el-table-column>
+                  </el-table>
+                </div>
+              </template>
+            </el-table-column>
             <el-table-column
               prop="id"
               label="用户"
@@ -74,6 +116,14 @@
               <template #default="{ row }">
                 <el-tag v-if="row.bound_to" type="warning" effect="light" size="small">
                   小号 · 主账号 {{ row.bound_to }}
+                </el-tag>
+                <el-tag
+                  v-else-if="(altsByMaster.get(row.id)?.length ?? 0) > 0"
+                  type="primary"
+                  effect="light"
+                  size="small"
+                >
+                  主账号 · {{ altsByMaster.get(row.id)?.length }} 个小号
                 </el-tag>
                 <span v-else class="sub-hint">独立账号</span>
               </template>
@@ -462,7 +512,43 @@ const filteredUsers = computed(() => {
   )
 })
 
-const rowClassName = ({ row }: { row: LkUserInfo }) => (row.is_master ? 'row-master' : '')
+/**
+ * 小号分组视图：主表只放「独立主体」（主人 / 普通用户 / 主账号），
+ * 小号折叠进各自主账号的展开行，不再平铺刷屏。
+ */
+const altsByMaster = computed(() => {
+  const map = new Map<string, LkUserInfo[]>()
+  for (const u of filteredUsers.value) {
+    if (!u.bound_to) continue
+    const list = map.get(u.bound_to) ?? []
+    list.push(u)
+    map.set(u.bound_to, list)
+  }
+  for (const list of map.values()) list.sort((a, b) => a.id.localeCompare(b.id))
+  return map
+})
+
+const primaryUsers = computed(() => {
+  const rows = filteredUsers.value
+  const primary = rows.filter((u) => !u.bound_to)
+  // 关键字只命中小号时，把它的主账号也捞进主表，否则搜小号 ID 会一无所获
+  const seen = new Set(primary.map((u) => u.id))
+  for (const alt of rows) {
+    if (alt.bound_to && !seen.has(alt.bound_to)) {
+      const master = users.value.find((u) => u.id === alt.bound_to)
+      if (master) {
+        primary.push(master)
+        seen.add(master.id)
+      }
+    }
+  }
+  return primary
+})
+
+const rowClassName = ({ row }: { row: LkUserInfo }) => {
+  const base = row.is_master ? 'row-master ' : ''
+  return base + ((altsByMaster.value.get(row.id)?.length ?? 0) > 0 ? 'row-has-alts' : 'row-no-alts')
+}
 
 /**
  * 账号 ID 排序。
@@ -814,6 +900,16 @@ onMounted(loadUsers)
 .user-table {
   height: 100%;
   background: transparent;
+
+  /* 没有小号的行隐藏展开箭头，主表保持干净 */
+  :deep(.row-no-alts .el-table__expand-icon) {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  :deep(.el-table__expanded-cell) {
+    background: var(--bg-color);
+  }
 
   :deep(.el-table__inner-wrapper) {
     background: transparent;
@@ -1175,5 +1271,22 @@ onMounted(loadUsers)
   .main-content {
     padding: 0 8px 8px;
   }
+}
+
+/* 小号展开行 */
+.alts-expand {
+  padding: 4px 8px 8px 40px;
+}
+
+.alts-expand__title {
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--text-color-secondary);
+}
+
+.alts-id {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--text-color-secondary);
 }
 </style>
