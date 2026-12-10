@@ -1,5 +1,13 @@
 <template>
-  <el-dialog v-model="modelVisible" @close="close" class="neko-dialog" width="80%" top="5vh">
+  <el-dialog
+    v-model="modelVisible"
+    :before-close="handleBeforeClose"
+    :close-on-click-modal="false"
+    class="neko-dialog"
+    width="80%"
+    top="5vh"
+    @closed="handleDialogClosed"
+  >
     <!-- 对话框背景装饰 -->
     <div class="dialog-background">
       <div class="bg-pattern pattern-1"></div>
@@ -19,8 +27,25 @@
 
     <!-- 内容区域 -->
     <div class="plugin-content">
+      <div v-if="loading" class="no-config-tip" role="status">
+        <i class="el-icon-loading"></i>
+        <p>正在读取插件配置…</p>
+      </div>
+      <div v-else-if="loadError" class="no-config-tip" role="alert">
+        <i class="el-icon-warning"></i>
+        <p>{{ loadError }}</p>
+        <el-button size="small" :loading="loading" @click="getCustomConfigs">重试</el-button>
+      </div>
       <!-- 自定义配置区域 -->
-      <div v-if="customConfigs.length > 0" class="settings-container">
+      <div v-else-if="customConfigs.length > 0" class="settings-container">
+        <el-alert
+          v-if="configFieldError"
+          :title="configFieldError"
+          type="error"
+          show-icon
+          :closable="false"
+          class="mb-3"
+        />
         <ConfigSections
           v-if="sections.length"
           :sections="sections"
@@ -56,7 +81,11 @@
           <i class="el-icon-close"></i>
           <span>取消</span>
         </button>
-        <button class="action-button confirm-button" :disabled="saving" @click="commit">
+        <button
+          class="action-button confirm-button"
+          :disabled="saving || loading || !!loadError"
+          @click="commit"
+        >
           <i class="el-icon-check"></i>
           <span>确定</span>
         </button>
@@ -66,9 +95,11 @@
 </template>
 
 <script setup lang="ts">
+import { EP } from '@/utils/endpoints'
 import { ref, inject, watch } from 'vue'
 import DictChildren from '@/components/plugin/DictChildren.vue'
 import ConfigSections from '@/components/plugin/ConfigSections.vue'
+import { ElMessageBox } from 'element-plus'
 import { getRequest, postRequest } from '@/utils/api'
 import { message } from '@/utils/message'
 import type {
@@ -100,6 +131,9 @@ const sections = ref<PluginConfigSection[]>([])
 const jsonDrafts = ref<Record<string, string>>({})
 const jsonErrors = ref<Record<string, string>>({})
 const saving = ref(false)
+const loading = ref(false)
+const loadError = ref('')
+const configFieldError = ref('')
 
 // 监听 visible 变化，当变为 true 时获取配置
 watch(
@@ -112,34 +146,85 @@ watch(
   { immediate: true },
 )
 
-// 关闭对话框
-function close() {
+/** 打开时的表单快照：关闭时以此判断是否有未保存改动 */
+let initialSnapshot = ''
+
+const snapshot = () =>
+  JSON.stringify({ values: collectValues(customConfigs.value), drafts: jsonDrafts.value })
+
+const isDirty = () => initialSnapshot !== '' && initialSnapshot !== snapshot()
+
+const confirmDiscard = async () => {
+  try {
+    await ElMessageBox.confirm('有未保存的修改，确定放弃吗？', '放弃修改', {
+      confirmButtonText: '放弃',
+      cancelButtonText: '继续编辑',
+      type: 'warning',
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function handleBeforeClose(done: () => void) {
+  if (saving.value) return
+  if (isDirty() && !(await confirmDiscard())) return
+  initialSnapshot = ''
+  done()
+  emitCloseOnce(false)
+}
+
+/** 关闭只发一次 close；父级用 v-if 时 @closed 可能赶不上，这里立即发 */
+let closeEmitted = false
+
+function emitCloseOnce(updated: boolean) {
+  if (closeEmitted) return
+  closeEmitted = true
+  emit('close', updated)
+}
+
+function handleDialogClosed() {
+  closeEmitted = false
+}
+
+// 关闭对话框（取消按钮）
+async function close() {
+  if (saving.value) return
+  if (isDirty() && !(await confirmDiscard())) return
+  initialSnapshot = ''
   modelVisible.value = false
-  emit('close')
+  emitCloseOnce(false)
 }
 
 // 获取自定义配置
 async function getCustomConfigs() {
+  loading.value = true
+  loadError.value = ''
+  configFieldError.value = ''
   try {
-    const resp = await getRequest!(`${prefix}/plugin/get_plugin_config`, {
+    const resp = await getRequest!(`${prefix}${EP.pluginGetPluginConfig}`, {
       service: props.service,
     })
-    if (resp.data.suc && resp.data.data) {
-      const schema = resp.data.data as PluginConfigSchema
-      if (!Array.isArray(schema.fields)) {
-        throw new TypeError('插件配置响应缺少 fields schema')
-      }
-      customConfigs.value = schema.fields
-      sections.value = schema.sections ?? []
-      jsonDrafts.value = {}
-      jsonErrors.value = {}
-      initializeJsonDrafts(schema.fields)
-    } else {
-      message?.error(resp.data.info || '获取配置失败')
+    if (!resp.data.suc || !resp.data.data) {
+      throw new Error(resp.data.info || '获取配置失败')
     }
+    const schema = resp.data.data as PluginConfigSchema
+    if (!Array.isArray(schema.fields)) {
+      throw new TypeError('插件配置响应缺少 fields schema')
+    }
+    customConfigs.value = schema.fields
+    sections.value = schema.sections ?? []
+    jsonDrafts.value = {}
+    jsonErrors.value = {}
+    initializeJsonDrafts(schema.fields)
+    initialSnapshot = snapshot()
   } catch (error) {
     console.error('获取自定义配置失败:', error)
-    message?.error(error instanceof Error ? `获取配置失败：${error.message}` : '获取配置失败')
+    loadError.value = error instanceof Error ? `获取配置失败：${error.message}` : '获取配置失败'
+    message?.error(loadError.value)
+  } finally {
+    loading.value = false
   }
 }
 
@@ -168,11 +253,13 @@ function initializeJsonDrafts(fields: PluginConfigField[], parentPath = '') {
 
 function updateField(field: PluginConfigField, value: unknown) {
   field.value = value as PluginConfigField['value']
+  configFieldError.value = ''
 }
 
 function updateJsonDraft(path: string, value: string) {
   jsonDrafts.value[path] = value
   delete jsonErrors.value[path]
+  configFieldError.value = ''
 }
 
 function updateFieldError(path: string, error: string | undefined) {
@@ -267,26 +354,31 @@ function validateRequired(fields: PluginConfigField[], parentEditable = true): s
 
 // 提交更新
 async function commit() {
+  configFieldError.value = ''
   for (const path of Object.keys(jsonDrafts.value)) {
     if (!parseJsonDraft(path)) {
-      message?.error(`请修正 JSON 配置：${path}`)
+      configFieldError.value = `请修正 JSON 配置：${path}`
+      message?.error(configFieldError.value)
       return
     }
   }
-  const fieldError = Object.values(jsonErrors.value)[0]
-  if (fieldError) {
-    message?.warning(fieldError)
+  const jsonError = Object.values(jsonErrors.value)[0]
+  if (jsonError) {
+    configFieldError.value = jsonError
+    message?.warning(jsonError)
     return
   }
   const validationError = validateRequired(customConfigs.value)
   if (validationError) {
+    // 弹窗顶部常驻提示，比一闪而过的 toast 更容易定位
+    configFieldError.value = validationError
     message?.warning(validationError)
     return
   }
 
   saving.value = true
   try {
-    const resp = await postRequest!(`${prefix}/plugin/update_plugin_config`, {
+    const resp = await postRequest!(`${prefix}${EP.pluginUpdatePluginConfig}`, {
       service: props.service,
       configs: collectValues(customConfigs.value),
     })
@@ -295,8 +387,9 @@ async function commit() {
         message?.warning(resp.data.warning)
       } else {
         message?.success(resp.data.info)
+        initialSnapshot = ''
         modelVisible.value = false
-        emit('close', true)
+        emitCloseOnce(true)
       }
     } else {
       message?.error(resp.data.info)

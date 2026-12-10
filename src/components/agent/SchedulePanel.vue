@@ -12,7 +12,14 @@
           class="date-picker"
         />
         <el-button size="small" :loading="loading" @click="load">刷新</el-button>
-        <el-button size="small" :disabled="!entries.length" @click="clear">清空填入</el-button>
+        <el-button
+          size="small"
+          :disabled="!entries.length || clearing"
+          :loading="clearing"
+          @click="clear"
+        >
+          清空填入
+        </el-button>
         <el-button size="small" type="primary" plain @click="openEditor">添加安排</el-button>
       </div>
     </div>
@@ -111,6 +118,7 @@
             link
             type="danger"
             :loading="removing === row.key"
+            :disabled="!!removing"
             @click="removeEntry(row)"
           >
             删除
@@ -119,7 +127,13 @@
       </el-table-column>
     </el-table>
 
-    <el-dialog v-model="editorVisible" title="添加安排" width="760px">
+    <el-dialog
+      v-model="editorVisible"
+      title="添加安排"
+      width="760px"
+      :before-close="handleEditorBeforeClose"
+      :close-on-click-modal="false"
+    >
       <el-form label-width="86px" label-position="left">
         <el-form-item label="日期">
           <span class="mono">{{ date }}</span>
@@ -172,13 +186,16 @@
               @click="drafts.splice(index, 1)"
             />
           </div>
+          <div v-if="isDraftIncomplete(item)" class="draft-error" role="alert">
+            请补全开始 / 结束时间{{ item.kind === 'travel' ? '' : '与活动内容' }}
+          </div>
         </el-form-item>
         <el-form-item>
           <el-button size="small" plain @click="addDraft">再加一条</el-button>
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="editorVisible = false">取消</el-button>
+        <el-button @click="closeEditor">取消</el-button>
         <el-button type="primary" :loading="saving" @click="submit">写入</el-button>
       </template>
     </el-dialog>
@@ -186,10 +203,13 @@
 </template>
 
 <script setup lang="ts">
+import { EP } from '@/utils/endpoints'
 import { computed, inject, reactive, ref, watch } from 'vue'
 import { Delete } from '@element-plus/icons-vue'
+import { ElMessageBox } from 'element-plus'
 import { getRequest, postRequest } from '@/utils/api'
 import { message } from '@/utils/message'
+import { confirmDestructiveAction } from '@/utils/confirm'
 import type {
   LifeOptions,
   LocationInfo,
@@ -208,6 +228,7 @@ const formatDate = (value: Date) => {
 const date = ref(formatDate(new Date()))
 const loading = ref(false)
 const saving = ref(false)
+const clearing = ref(false)
 const editorVisible = ref(false)
 const entries = ref<ScheduleEntryInfo[]>([])
 const location = ref<LocationInfo | null>(null)
@@ -244,9 +265,18 @@ const removing = ref('')
 const canRemove = (row: Row) => row.source === 'fill' || row.source === 'go'
 
 async function removeEntry(row: Row) {
+  if (removing.value) return
+  const confirmed = await confirmDestructiveAction({
+    title: '删除日程安排',
+    target: `${date.value} ${shownStart(row)}–${row.end} ${row.activity}`,
+    impact: '该时段安排将从日程中删除',
+    confirmText: '删除安排',
+  })
+  if (!confirmed) return
+
   removing.value = row.key
   try {
-    const response = await postRequest(`${prefix}/agent/remove_life_plan_entry`, {
+    const response = await postRequest(`${prefix}${EP.agentRemoveLifePlanEntry}`, {
       date: date.value,
       start: shownStart(row),
       end: row.end,
@@ -298,7 +328,7 @@ async function saveOutfit(period: 'day' | 'night') {
   }
   savingOutfit.value = period
   try {
-    const response = await postRequest(`${prefix}/agent/set_outfit`, { period, text })
+    const response = await postRequest(`${prefix}${EP.agentSetOutfit}`, { period, text })
     if (response.data.suc) {
       // set_outfit 返回的「此刻穿」按后端默认切换点算，与 get_life 读配置的口径不同；
       // 重新拉一次快照，保证界面只有一个来源。
@@ -320,7 +350,7 @@ async function load() {
   // 页面开着过了零点时，按钮可用性要跟着刷新
   today.value = formatDate(new Date())
   try {
-    const response = await getRequest(`${prefix}/agent/get_life`, { date: date.value })
+    const response = await getRequest(`${prefix}${EP.agentGetLife}`, { date: date.value })
     if (response.data.suc) apply(response.data.data)
     else message?.error(response.data.info)
   } catch (error) {
@@ -341,7 +371,48 @@ function openEditor() {
   editorVisible.value = true
 }
 
+/** 草稿非空即视为可能丢内容；全空时直接关，不打扰 */
+const hasDraftInput = () =>
+  drafts.value.some((item) => Boolean(item.start || item.end || item.activity || item.place))
+
+const confirmDiscardDrafts = async () => {
+  if (!hasDraftInput()) return true
+  try {
+    await ElMessageBox.confirm('有未写入的安排，确定放弃吗？', '放弃编辑', {
+      confirmButtonText: '放弃',
+      cancelButtonText: '继续编辑',
+      type: 'warning',
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+const closeEditor = async () => {
+  if (saving.value) return
+  if (await confirmDiscardDrafts()) editorVisible.value = false
+}
+
+const handleEditorBeforeClose = async (done: () => void) => {
+  if (saving.value) return
+  if (await confirmDiscardDrafts()) done()
+}
+
+/** 填了一半的行要挡住提交，不能像以前那样静默丢掉 */
+const isDraftIncomplete = (item: Draft) => {
+  const touched = Boolean(
+    item.start || item.end || item.activity || item.place || item.from || item.to,
+  )
+  if (!touched) return false
+  return !item.start || !item.end || (!item.activity && item.kind !== 'travel')
+}
+
 async function submit() {
+  if (drafts.value.some(isDraftIncomplete)) {
+    message?.warning('有安排没填完整，请补全或删除该行')
+    return
+  }
   const payload = drafts.value
     .filter((item) => item.start && item.end && (item.activity || item.kind === 'travel'))
     .map((item) => ({
@@ -359,7 +430,7 @@ async function submit() {
   }
   saving.value = true
   try {
-    const response = await postRequest(`${prefix}/agent/fill_life_plan`, {
+    const response = await postRequest(`${prefix}${EP.agentFillLifePlan}`, {
       date: date.value,
       entries: payload,
     })
@@ -379,8 +450,21 @@ async function submit() {
 }
 
 async function clear() {
+  if (clearing.value) return
+  const confirmed = await confirmDestructiveAction({
+    title: '清空当天日程',
+    target: date.value,
+    impact: `删除当天的 ${entries.value.length} 条安排`,
+    confirmText: '清空日程',
+  })
+  if (!confirmed) return
+
+  clearing.value = true
   try {
-    const response = await postRequest(`${prefix}/agent/clear_life_plan`, { date: date.value })
+    // 后端 clear_life_plan 的 date 是 query 参数，放 body 会被忽略并清掉「今天」
+    const response = await postRequest(
+      `${prefix}${EP.agentClearLifePlan}?date=${encodeURIComponent(date.value)}`,
+    )
     if (response.data.suc) {
       apply(response.data.data)
       message?.success(response.data.info || '已清空')
@@ -390,6 +474,8 @@ async function clear() {
   } catch (error) {
     console.error('清空日程失败:', error)
     message?.error('清空日程失败')
+  } finally {
+    clearing.value = false
   }
 }
 
@@ -500,6 +586,12 @@ defineExpose({ rows, outfit })
   align-items: center;
   gap: 6px;
   width: 100%;
+}
+
+.draft-error {
+  margin-top: 4px;
+  color: var(--el-color-danger);
+  font-size: 12px;
 }
 
 .time-input {

@@ -193,9 +193,9 @@
       confirm-text="保存修改"
       cancel-text="关闭"
       width="xl"
-      @update:visible="detailVisible = $event"
+      :confirm-loading="saving"
+      @update:visible="handleDetailVisible"
       @confirm="handleSave"
-      @cancel="detailVisible = false"
     >
       <div v-if="detail" class="detail-body">
         <div class="id-line">
@@ -235,6 +235,7 @@
           <label>好感度</label>
           <el-input-number
             v-model="editForm.love"
+            :min="0"
             :step="1"
             controls-position="right"
             size="small"
@@ -304,7 +305,8 @@
                   type="danger"
                   plain
                   :loading="backpackPending.has(row.name)"
-                  @click="handleSetItem(row.name, 0)"
+                  :disabled="backpackPending.has(row.name)"
+                  @click="handleRemoveItem(row.name)"
                 >
                   移除物品
                 </el-button>
@@ -445,23 +447,22 @@
 </template>
 
 <script setup lang="ts">
+import { EP } from '@/utils/endpoints'
+import type { ApiResult } from '@/types/api'
 import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Refresh, Search } from '@element-plus/icons-vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import { ElMessageBox } from 'element-plus'
 import type { LkItemCatalog, LkUserDetail, LkUserInfo } from '@/types/lkbot-user'
 import { getRequest, postRequest } from '@/utils/api'
 import { overflowTooltipOptions } from '@/utils/table'
 import { message } from '@/utils/message'
+import { confirmDestructiveAction } from '@/utils/confirm'
+import { isTransportError } from '@/utils/api-result'
+import { ElMessageBox } from 'element-plus'
 import CuteButton from '@/components/ui/CuteButton.vue'
 import NeonDialog from '@/components/ui/NeonDialog.vue'
 
-interface ResultResponse<T> {
-  suc: boolean
-  code: number
-  info: string
-  data?: T
-}
+type ResultResponse<T> = ApiResult<T>
 
 const prefix = inject<string>('prefix', '/atri/api')
 const loading = ref(false)
@@ -568,7 +569,7 @@ const loadCatalog = async () => {
   if (catalog.value.items.length) return
   catalogLoading.value = true
   try {
-    const response = await getRequest(`${prefix}/lkbot/get_item_catalog`)
+    const response = await getRequest(`${prefix}${EP.lkbotGetItemCatalog}`)
     const payload = response.data as ResultResponse<LkItemCatalog>
     if (payload.suc && payload.data) catalog.value = payload.data
     else message.error(payload.info || '获取物品目录失败')
@@ -609,7 +610,7 @@ const setBackpackItem = async (name: string, num: number) => {
   if (!detail.value || !name) return
   markBackpack(name, true)
   try {
-    const response = await postRequest(`${prefix}/lkbot/set_backpack_item`, {
+    const response = await postRequest(`${prefix}${EP.lkbotSetBackpackItem}`, {
       user_id: detail.value.id,
       name,
       num,
@@ -632,6 +633,17 @@ const setBackpackItem = async (name: string, num: number) => {
 const handleSetItem = (name: string, num: number) => {
   if (num < 0) return
   void setBackpackItem(name, num)
+}
+
+const handleRemoveItem = async (name: string) => {
+  if (!detail.value) return
+  const confirmed = await confirmDestructiveAction({
+    title: '移除用户物品',
+    target: `${detail.value.name}（${detail.value.id}）的「${name}」`,
+    impact: '该物品持有数量将设为 0',
+    confirmText: '移除物品',
+  })
+  if (confirmed) await setBackpackItem(name, 0)
 }
 
 const handlePickItem = async () => {
@@ -657,7 +669,7 @@ const resetForm = () => {
 const loadUsers = async () => {
   loading.value = true
   try {
-    const response = await getRequest(`${prefix}/lkbot/get_users`)
+    const response = await getRequest(`${prefix}${EP.lkbotGetUsers}`)
     const payload = response.data as ResultResponse<LkUserInfo[]>
     if (payload.suc) {
       users.value = payload.data || []
@@ -672,10 +684,15 @@ const loadUsers = async () => {
   }
 }
 
+/** 连点不同用户的「档案」时只认最后一次响应 */
+let detailRequestId = 0
+
 const openDetail = async (userId: string) => {
+  const requestId = ++detailRequestId
   try {
-    const response = await getRequest(`${prefix}/lkbot/get_user`, { user_id: userId })
+    const response = await getRequest(`${prefix}${EP.lkbotGetUser}`, { user_id: userId })
     const payload = response.data as ResultResponse<LkUserDetail>
+    if (requestId !== detailRequestId) return
     if (!payload.suc || !payload.data) {
       message.error(payload.info || '获取用户详情失败')
       return
@@ -683,18 +700,68 @@ const openDetail = async (userId: string) => {
     detail.value = payload.data
     bindAccountId.value = ''
     resetForm()
+    detailSnapshot = JSON.stringify(editForm.value)
     detailVisible.value = true
   } catch (error) {
+    if (requestId !== detailRequestId) return
     console.error('openDetail error', error)
     message.error('获取用户详情失败，请检查接口状态')
   }
 }
 
+/** 绑定/解绑后只刷新数据，未保存的编辑保持原样 */
+const refreshDetailData = async () => {
+  const current = detail.value
+  if (!current) return
+  const requestId = ++detailRequestId
+  try {
+    const response = await getRequest(`${prefix}${EP.lkbotGetUser}`, { user_id: current.id })
+    const payload = response.data as ResultResponse<LkUserDetail>
+    if (requestId !== detailRequestId || !payload.suc || !payload.data) return
+    const dirty = isDetailDirty()
+    detail.value = payload.data
+    if (!dirty) {
+      resetForm()
+      detailSnapshot = JSON.stringify(editForm.value)
+    }
+  } catch (error) {
+    console.error('refreshDetailData error', error)
+    if (!isTransportError(error)) message.warning('刷新用户详情失败，显示的可能不是最新数据')
+  }
+}
+
+/** 打开详情时的表单快照：有改动时关闭前先确认 */
+let detailSnapshot = ''
+
+const isDetailDirty = () =>
+  detailSnapshot !== '' && detailSnapshot !== JSON.stringify(editForm.value)
+
+const handleDetailVisible = async (visible: boolean) => {
+  if (!visible && saving.value) return
+  if (!visible && isDetailDirty()) {
+    try {
+      await ElMessageBox.confirm('有未保存的修改，确定放弃吗？', '放弃修改', {
+        confirmButtonText: '放弃',
+        cancelButtonText: '继续编辑',
+        type: 'warning',
+      })
+    } catch {
+      return
+    }
+  }
+  if (!visible) detailSnapshot = ''
+  detailVisible.value = visible
+}
+
 const handleSave = async () => {
-  if (!detail.value) return
+  if (!detail.value || saving.value) return
+  if (!editForm.value.name.trim()) {
+    message.warning('名称不能为空')
+    return
+  }
   saving.value = true
   try {
-    const response = await postRequest(`${prefix}/lkbot/update_user`, {
+    const response = await postRequest(`${prefix}${EP.lkbotUpdateUser}`, {
       user_id: detail.value.id,
       name: editForm.value.name,
       exp: editForm.value.exp,
@@ -707,6 +774,7 @@ const handleSave = async () => {
       message.success(payload.info || '已保存')
       detail.value = payload.data
       resetForm()
+      detailSnapshot = JSON.stringify(editForm.value)
       await loadUsers()
     } else {
       message.error(payload.info || '保存失败')
@@ -727,7 +795,7 @@ const handleBind = async () => {
   }
   binding.value = true
   try {
-    const response = await postRequest(`${prefix}/lkbot/bind_account`, {
+    const response = await postRequest(`${prefix}${EP.lkbotBindAccount}`, {
       account_id: accountId,
       master_id: detail.value.id,
     })
@@ -735,7 +803,7 @@ const handleBind = async () => {
     if (payload.suc) {
       message.success(payload.info || '绑定成功')
       bindAccountId.value = ''
-      await openDetail(detail.value.id)
+      await refreshDetailData()
       await loadUsers()
     } else {
       message.error(payload.info || '绑定失败')
@@ -749,26 +817,23 @@ const handleBind = async () => {
 }
 
 const handleUnbind = async (accountId: string) => {
-  try {
-    await ElMessageBox.confirm(
-      `确定解除 ${accountId} 的绑定吗？它的数据会与主账号分开。`,
-      '解除绑定',
-      { confirmButtonText: '解绑', cancelButtonText: '再想想', type: 'warning' },
-    )
-  } catch (error) {
-    if (error !== 'cancel') console.error('unbind confirm error', error)
-    return
-  }
+  const confirmed = await confirmDestructiveAction({
+    title: '解除账号绑定',
+    target: accountId,
+    impact: '该账号将与主账号分离，后续数据不再共享',
+    confirmText: '解绑',
+  })
+  if (!confirmed) return
   pending.value.add(accountId)
   pending.value = new Set(pending.value)
   try {
-    const response = await postRequest(`${prefix}/lkbot/unbind_account`, {
+    const response = await postRequest(`${prefix}${EP.lkbotUnbindAccount}`, {
       account_id: accountId,
     })
     const payload = response.data as ResultResponse<null>
     if (payload.suc) {
       message.success(payload.info || '已解绑')
-      if (detail.value) await openDetail(detail.value.id)
+      await refreshDetailData()
       await loadUsers()
     } else {
       message.error(payload.info || '解绑失败')

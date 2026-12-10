@@ -1,3 +1,4 @@
+import { EP } from '@/utils/endpoints'
 import { inject, ref } from 'vue'
 import { message } from '@/utils/message'
 import { getRequest, postRequest } from '@/utils/api'
@@ -24,7 +25,7 @@ export function useVersionCheck() {
 
   const fetchVersionInfo = async (force = false): Promise<VersionInfo> => {
     const response = await getRequest(
-      `${prefix}/main/get_version_info`,
+      `${prefix}${EP.mainGetVersionInfo}`,
       force ? { force: true } : undefined,
     )
     const resp = response.data as { suc?: boolean; info?: string; data?: VersionInfo }
@@ -51,9 +52,9 @@ export function useVersionCheck() {
         throw new Error(info.error)
       }
       if (info.has_update) {
-        message?.success({ message: `发现新版本 ${info.latest}` })
+        message?.success({ message: `发现本体新版本 ${info.latest}` })
       } else {
-        message?.success({ message: '当前已是最新版本' })
+        message?.success({ message: '本体已是最新版本' })
       }
     } catch (error) {
       console.error('checkForUpdates error', error)
@@ -76,7 +77,7 @@ export function useVersionCheck() {
   const handleUpdate = async () => {
     try {
       await ElMessageBox.confirm(
-        `将更新到 ${versionInfo.value?.latest}，更新完成后需要重启才会生效。`,
+        `将把机器人本体更新到 ${versionInfo.value?.latest}，更新完成后需要重启才会生效。`,
         '确认更新',
         { confirmButtonText: '开始更新', cancelButtonText: '再想想', type: 'warning' },
       )
@@ -89,7 +90,7 @@ export function useVersionCheck() {
 
     updating.value = true
     try {
-      const response = await postRequest(`${prefix}/configure/update`, {})
+      const response = await postRequest(`${prefix}${EP.configureUpdate}`, {})
       const resp = response.data as { suc?: boolean; info?: string }
       if (!resp?.suc) {
         message?.error({ message: resp?.info || '更新失败' })
@@ -107,7 +108,7 @@ export function useVersionCheck() {
 
     try {
       await ElMessageBox.confirm(
-        'WebUI 更新已完成，是否立即重启？',
+        '本体更新已完成，是否立即重启？',
         '更新完成',
         { confirmButtonText: '立即重启', cancelButtonText: '稍后重启', type: 'warning' },
       )
@@ -119,7 +120,7 @@ export function useVersionCheck() {
     }
 
     try {
-      const response = await postRequest(`${prefix}/configure/restart`, {})
+      const response = await postRequest(`${prefix}${EP.configureRestart}`, {})
       const resp = response.data as { suc?: boolean; info?: string }
       if (resp?.suc) {
         message?.success({ message: resp.info || '重启命令已执行' })

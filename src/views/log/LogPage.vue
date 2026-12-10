@@ -55,7 +55,7 @@
             >
               {{ autoScroll ? '跟随滚动' : '暂停跟随' }}
             </button>
-            <button class="tool-btn" @click="logStore.clear()">清屏</button>
+            <button class="tool-btn" @click="clearLogs">清屏</button>
             <span class="panel-meta">
               共 {{ displayLogs.length }} 条 · {{ connectionLabel }}
             </span>
@@ -128,6 +128,8 @@
 </template>
 
 <script setup lang="ts">
+import { isTransportError } from '@/utils/api-result'
+import { EP } from '@/utils/endpoints'
 import {
   computed,
   inject,
@@ -139,6 +141,8 @@ import {
 } from 'vue'
 import { getRequest } from '@/utils/api'
 import { parsePlainLogLine, useLogStore, type LogEntry } from '@/stores/logs'
+import { message } from '@/utils/message'
+import { confirmDestructiveAction } from '@/utils/confirm'
 
 const logStore = useLogStore()
 const prefix = inject<string>('prefix', '/atri/api')
@@ -167,6 +171,18 @@ const filteredLogs = computed(() => {
     return true
   })
 })
+
+const clearLogs = async () => {
+  const count = logStore.logs.length
+  if (!count) return
+  const confirmed = await confirmDestructiveAction({
+    title: '清空实时日志',
+    target: '当前页面的实时日志',
+    impact: `清除当前缓冲的 ${count} 条日志；不会影响服务端日志文件`,
+    confirmText: '清屏',
+  })
+  if (confirmed) logStore.clear()
+}
 
 const connectionLabel = computed(
   () =>
@@ -225,7 +241,7 @@ async function fetchHistory(page: number) {
   if (!historyFile.value || historyLoading.value) return
   historyLoading.value = true
   try {
-    const resp = await getRequest(`${prefix}/logs/history`, {
+    const resp = await getRequest(`${prefix}${EP.logsHistory}`, {
       type: historyType.value,
       name: historyFile.value,
       page,
@@ -244,6 +260,9 @@ async function fetchHistory(page: number) {
       )
       scrollToTop()
     }
+  } catch (error) {
+    console.error('fetchHistory error', error)
+    if (!isTransportError(error)) message.error(error instanceof Error ? error.message : '查询历史日志失败')
   } finally {
     historyLoading.value = false
   }
@@ -251,10 +270,14 @@ async function fetchHistory(page: number) {
 
 async function loadHistoryFiles() {
   if (historyFiles.value.length) return
-  const resp = await getRequest(`${prefix}/logs/files`)
-  if (resp.data?.suc) {
-    historyFiles.value = resp.data.data as HistoryFile[]
-    onHistoryTypeChange()
+  try {
+    const resp = await getRequest(`${prefix}${EP.logsFiles}`)
+    if (resp.data?.suc) {
+      historyFiles.value = resp.data.data as HistoryFile[]
+      onHistoryTypeChange()
+    }
+  } catch (error) {
+    console.error('loadHistoryFiles error', error)
   }
 }
 

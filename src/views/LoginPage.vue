@@ -95,8 +95,9 @@
               :class="{ 'responsive-button': true }"
               @click="handleLogin"
               :loading="loading"
+              :disabled="lockRemaining > 0"
             >
-              登录
+              {{ lockRemaining > 0 ? `请稍后再试（${lockRemaining}s）` : '登录' }}
             </el-button>
           </div>
 
@@ -118,8 +119,10 @@
 </template>
 
 <script setup lang="ts">
+import { EP } from '@/utils/endpoints'
+import { isTransportError } from '@/utils/api-result'
 import qs from 'qs'
-import { ref, inject } from 'vue'
+import { ref, inject, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { User, Lock } from '@element-plus/icons-vue'
 import { message } from '@/utils/message'
@@ -143,13 +146,61 @@ const form = ref({
 
 const loading = ref(false)
 
+// 996 表示服务端按 IP 锁定了登录（默认 10 分钟）。前端不知道剩余时长，
+// 先锁 60 秒再让用户重试，仍锁定就继续等，避免连点反复撞锁。
+const LOCK_RETRY_SECONDS = 60
+const lockRemaining = ref(0)
+let lockTimer: ReturnType<typeof setInterval> | null = null
+
+const startLockCountdown = () => {
+  if (lockTimer) clearInterval(lockTimer)
+  lockRemaining.value = LOCK_RETRY_SECONDS
+  lockTimer = setInterval(() => {
+    lockRemaining.value -= 1
+    if (lockRemaining.value <= 0 && lockTimer) {
+      clearInterval(lockTimer)
+      lockTimer = null
+    }
+  }, 1000)
+}
+
 // 连接配置
 const handleConfig = () => {
   router.push('/myapi')
 }
 
+// 登录失败：996 锁定 / 998 未配置 / 其余按后端文案
+const showLoginFailure = (error: unknown) => {
+  const failure = error as { code?: number; message?: string }
+  if (failure?.code === 996) {
+    startLockCountdown()
+    message.warning({
+      message: `登录失败次数过多，已暂时锁定，请约 10 分钟后再试（按钮 ${LOCK_RETRY_SECONDS}s 后可再点）`,
+      duration: 5000,
+      showClose: true,
+    })
+    return
+  }
+  if (failure?.code === 998) {
+    message.error({
+      message: '服务端配置文件里没有设置用户名或密码，请联系管理员',
+      duration: 4000,
+      showClose: true,
+    })
+    return
+  }
+  // 网络/HTTP 层错误拦截器已经提示过，这里不再重复
+  if (isTransportError(error)) return
+  message.error({
+    message: '登录失败：' + (failure?.message || '账号或密码错误'),
+    duration: 2000,
+    showClose: true,
+  })
+}
+
 // 登录
 const handleLogin = async () => {
+  if (lockRemaining.value > 0) return
   try {
     if (!form.value.username || !form.value.password) {
       message.error('请输入用户名和密码')
@@ -159,45 +210,43 @@ const handleLogin = async () => {
     loading.value = true
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const response: any = await postRequest(
-      `${prefix}/login`,
+      `${prefix}${EP.login}`,
       qs.stringify({
         username: form.value.username,
         password: form.value.password,
       }),
     )
-    if (response.data.suc) {
-      if (response.data.warning) {
-        message.warning(response.warning)
-      } else {
-        window.sessionStorage.setItem('isAuthenticated', 'true')
-        message.success({
-          message: response.data.info,
-          duration: 1500,
-          showClose: true,
-        })
-        const tokenStr = response.data.data.token_type + ' ' + response.data.data.access_token
-        if (getCookie('tokenStr')) {
-          clearCookie('tokenStr')
-        }
-        setCookie('tokenStr', tokenStr, TOKEN_COOKIE_DAYS)
-        const redirect = route.query.redirect as string
-        router.replace(redirect && redirect !== '/' ? redirect : '/home')
-      }
+    const tokenInfo = response.data?.data
+    if (response.data.warning) {
+      message.warning(response.data.warning ?? response.data.info)
+    } else if (!tokenInfo?.access_token) {
+      message.error('登录响应缺少 token，请联系管理员检查后端版本')
     } else {
-      message.error({
-        message: '登录失败：' + response.data.info,
-        duration: 2000,
+      window.sessionStorage.setItem('isAuthenticated', 'true')
+      message.success({
+        message: response.data.info,
+        duration: 1500,
         showClose: true,
       })
-      console.error('登录失败:', response)
+      const tokenStr = `${tokenInfo.token_type || 'bearer'} ${tokenInfo.access_token}`
+      if (getCookie('tokenStr')) {
+        clearCookie('tokenStr')
+      }
+      setCookie('tokenStr', tokenStr, TOKEN_COOKIE_DAYS)
+      const redirect = route.query.redirect as string
+      router.replace(redirect && redirect !== '/' ? redirect : '/home')
     }
   } catch (error) {
-    console.error('登录错误:', error)
-    message.error('登录过程中发生错误')
+    console.error('登录失败:', error)
+    showLoginFailure(error)
   } finally {
     loading.value = false
   }
 }
+
+onBeforeUnmount(() => {
+  if (lockTimer) clearInterval(lockTimer)
+})
 
 // 忘记密码
 const handleForgotPassword = () => {

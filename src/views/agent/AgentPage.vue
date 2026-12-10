@@ -7,63 +7,31 @@
           v-for="tab in tabs"
           :key="tab.key"
           :class="['tab-item', { active: currentTab === tab.key }]"
-          @click="currentTab = tab.key"
+          @click="selectTab(tab.key)"
         >
           {{ tab.label }}
         </button>
       </div>
     </div>
 
+    <!-- 面板首次访问才挂载，之后用 v-show 保活：切走不丢编辑，也不重复拉全量 -->
     <div class="tab-content">
-      <div v-if="currentTab === 'settings'" class="tab-panel">
-        <SettingsPanel />
-      </div>
-
-      <div v-if="currentTab === 'models'" class="tab-panel">
-        <ModelsPanel />
-      </div>
-
-      <div v-if="currentTab === 'usage'" class="tab-panel">
-        <TokenUsagePanel />
-      </div>
-
-      <div v-if="currentTab === 'function_plugin'" class="tab-panel">
-        <FunctionPluginPanel />
-      </div>
-
-      <div v-if="currentTab === 'function_calling'" class="tab-panel">
-        <FunctionCallingPanel />
-      </div>
-
-      <div v-if="currentTab === 'skills'" class="tab-panel">
-        <SkillsPanel />
-      </div>
-
-      <div v-if="currentTab === 'tasks'" class="tab-panel">
-        <TasksPanel />
-      </div>
-
-      <div v-if="currentTab === 'schedule'" class="tab-panel">
-        <SchedulePanel />
-      </div>
-
-      <div v-if="currentTab === 'home'" class="tab-panel">
-        <HomePanel />
-      </div>
-
-      <div v-if="currentTab === 'memory'" class="tab-panel">
-        <MemoryPanel />
-      </div>
-
-      <div v-if="currentTab === 'telemetry'" class="tab-panel">
-        <TelemetryPanel />
+      <div
+        v-for="key in visitedTabs"
+        v-show="currentTab === key"
+        :key="key"
+        class="tab-panel"
+      >
+        <component :is="panels[key]" />
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { markRaw, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import type { Component } from 'vue'
 import SettingsPanel from '@/components/agent/SettingsPanel.vue'
 import ModelsPanel from '@/components/agent/ModelsPanel.vue'
 import TokenUsagePanel from '@/components/agent/TokenUsagePanel.vue'
@@ -75,7 +43,6 @@ import SchedulePanel from '@/components/agent/SchedulePanel.vue'
 import HomePanel from '@/components/agent/HomePanel.vue'
 import MemoryPanel from '@/components/agent/MemoryPanel.vue'
 import TelemetryPanel from '@/components/agent/TelemetryPanel.vue'
-import { getLoading } from '@/utils/loading'
 
 const tabs = [
   { key: 'settings', label: '设置' },
@@ -91,32 +58,60 @@ const tabs = [
   { key: 'telemetry', label: '埋点' },
 ]
 
-const currentTab = ref('settings')
-let loadingInstance: ReturnType<typeof getLoading> | null = null
-
-const startContentLoading = () => {
-  loadingInstance?.close()
-  loadingInstance = getLoading('.tab-content')
+const panels: Record<string, Component> = {
+  settings: markRaw(SettingsPanel),
+  models: markRaw(ModelsPanel),
+  usage: markRaw(TokenUsagePanel),
+  function_plugin: markRaw(FunctionPluginPanel),
+  function_calling: markRaw(FunctionCallingPanel),
+  skills: markRaw(SkillsPanel),
+  tasks: markRaw(TasksPanel),
+  schedule: markRaw(SchedulePanel),
+  home: markRaw(HomePanel),
+  memory: markRaw(MemoryPanel),
+  telemetry: markRaw(TelemetryPanel),
 }
 
-const stopContentLoading = () => {
-  loadingInstance?.close()
-  loadingInstance = null
+const TAB_KEYS = new Set(Object.keys(panels))
+const DEFAULT_TAB = 'settings'
+
+const route = useRoute()
+const router = useRouter()
+
+const readTabFromQuery = (): string => {
+  const value = route.query.tab
+  const key = Array.isArray(value) ? value[0] : value
+  return typeof key === 'string' && TAB_KEYS.has(key) ? key : DEFAULT_TAB
 }
 
-watch(currentTab, () => {
-  startContentLoading()
-  setTimeout(() => {
-    stopContentLoading()
-  }, 500)
+const currentTab = ref(readTabFromQuery())
+const visitedTabs = ref<string[]>([currentTab.value])
+
+const selectTab = (key: string) => {
+  currentTab.value = key
+}
+
+watch(currentTab, (key) => {
+  if (!visitedTabs.value.includes(key)) visitedTabs.value.push(key)
+  // tab 写进查询串：刷新和分享都能回到同一个面板
+  if (route.query.tab === key) return
+  void router.replace({ query: { ...route.query, tab: key } })
 })
+
+// 浏览器前进/后退或手改地址栏时同步面板
+watch(
+  () => route.query.tab,
+  () => {
+    const key = readTabFromQuery()
+    if (key !== currentTab.value) currentTab.value = key
+  },
+)
 
 onMounted(() => {
-  startContentLoading()
-  setTimeout(() => {
-    stopContentLoading()
-  }, 600)
+  const key = readTabFromQuery()
+  if (key !== currentTab.value) currentTab.value = key
 })
+
 </script>
 
 <style scoped>

@@ -126,18 +126,15 @@
 </template>
 
 <script setup lang="ts">
+import { EP } from '@/utils/endpoints'
+import type { ApiResult } from '@/types/api'
 import { computed, inject, onMounted, ref } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { getRequest, postRequest } from '@/utils/api'
 import { message } from '@/utils/message'
 import type { BackupOverview, SchedulerJobInfo } from '@/types/system'
 
-interface ResultResponse<T> {
-  suc: boolean
-  code: number
-  info: string
-  data?: T
-}
+type ResultResponse<T> = ApiResult<T>
 
 const prefix = inject<string>('prefix', '/atri/api')
 const tabs = [
@@ -181,7 +178,7 @@ const formatTime = (mtime: number) => {
 const loadBackups = async () => {
   loading.value = true
   try {
-    const response = await getRequest(`${prefix}/backup/get_backups`)
+    const response = await getRequest(`${prefix}${EP.backupGetBackups}`)
     const payload = response.data as ResultResponse<BackupOverview>
     if (payload.suc && payload.data) backup.value = payload.data
     else message.error(payload.info || '获取备份列表失败')
@@ -196,7 +193,7 @@ const loadBackups = async () => {
 const handleCreate = async () => {
   creating.value = true
   try {
-    const response = await postRequest(`${prefix}/backup/create_backup`, {})
+    const response = await postRequest(`${prefix}${EP.backupCreateBackup}`, {})
     const payload = response.data as ResultResponse<unknown>
     if (payload.suc) {
       message.success(payload.info || '备份完成')
@@ -225,7 +222,7 @@ const handleDelete = async (name: string) => {
   }
   try {
     const response = await postRequest(
-      `${prefix}/backup/delete_backup?name=${encodeURIComponent(name)}`,
+      `${prefix}${EP.backupDeleteBackup}?name=${encodeURIComponent(name)}`,
     )
     const payload = response.data as ResultResponse<unknown>
     if (payload.suc) {
@@ -243,7 +240,7 @@ const handleDelete = async (name: string) => {
 const loadJobs = async () => {
   loading.value = true
   try {
-    const response = await getRequest(`${prefix}/scheduler/get_scheduler_jobs`)
+    const response = await getRequest(`${prefix}${EP.schedulerGetSchedulerJobs}`)
     const payload = response.data as ResultResponse<SchedulerJobInfo[]>
     if (payload.suc) {
       jobs.value = payload.data || []
@@ -268,8 +265,10 @@ const toggleJob = async (job: SchedulerJobInfo) => {
   const key = `${job.service}:${job.name}`
   markPending(key, true)
   try {
-    const endpoint = job.paused ? 'resume_scheduler_job' : 'pause_scheduler_job'
-    const response = await postRequest(`${prefix}/scheduler/${endpoint}`, {
+    const endpoint = job.paused
+      ? EP.schedulerResumeSchedulerJob
+      : EP.schedulerPauseSchedulerJob
+    const response = await postRequest(`${prefix}${endpoint}`, {
       service: job.service,
       name: job.name,
     })
@@ -292,7 +291,7 @@ const runJob = async (job: SchedulerJobInfo) => {
   const key = `${job.service}:${job.name}`
   markPending(key, true)
   try {
-    const response = await postRequest(`${prefix}/scheduler/run_scheduler_job`, {
+    const response = await postRequest(`${prefix}${EP.schedulerRunSchedulerJob}`, {
       service: job.service,
       name: job.name,
     })

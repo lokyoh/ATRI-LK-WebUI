@@ -68,9 +68,7 @@
       <el-tooltip
         v-if="versionInfo"
         :content="
-          versionInfo.has_update
-            ? `${versionInfo.current} → ${versionInfo.latest}${versionInfo.notes ? ` · ${firstLine(versionInfo.notes)}` : ''}`
-            : `当前版本 ${versionInfo.current}`
+          versionTip
         "
         placement="bottom"
       >
@@ -85,7 +83,7 @@
             <top v-if="versionInfo.has_update" />
             <refresh v-else />
           </el-icon>
-          {{ versionInfo.has_update ? '立即更新' : '检查更新' }}
+          {{ versionInfo.has_update ? '更新本体' : '检查本体更新' }}
         </el-button>
       </el-tooltip>
 
@@ -137,7 +135,8 @@
 </template>
 
 <script setup lang="ts">
-import { inject } from 'vue'
+import { EP } from '@/utils/endpoints'
+import { computed, inject } from 'vue'
 import { useRouter } from 'vue-router'
 import { message } from '@/utils/message'
 import { clearCookie, postRequest } from '@/utils/api'
@@ -168,15 +167,26 @@ const emit = defineEmits<{
 
 const router = useRouter()
 const prefix = inject<string>('prefix', '/atri/api')
+const webuiVersion = __WEBUI_VERSION__
 const { themes, handleThemeChange } = useTheme()
 const { versionInfo, updating, checkingVersion, getVersionInfo, checkForUpdates, firstLine, handleUpdate } =
   useVersionCheck()
+
+// 三个版本号容易混：这里固定写清「本体版本 + WebUI 版本」
+const versionTip = computed(() => {
+  const info = versionInfo.value
+  if (!info) return ''
+  const base = info.has_update
+    ? `本体 ${info.current} → ${info.latest}${info.notes ? ` · ${firstLine(info.notes)}` : ''}`
+    : `本体 ${info.current}`
+  return `${base} · WebUI v${webuiVersion}`
+})
 
 getVersionInfo()
 
 function handleLogout() {
   // 后端吊销当前 token（退出登录真正生效），失败不阻塞本地清理
-  postRequest(`${prefix}/logout`).catch(() => {})
+  postRequest(`${prefix}${EP.logout}`).catch(() => {})
   clearCookie('tokenStr')
   window.sessionStorage.removeItem('isAuthenticated') // 清除登录状态
   message.success('已退出登录！')

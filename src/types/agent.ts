@@ -1,3 +1,4 @@
+import type { ApiResult } from "@/types/api"
 export interface FunctionCallingArgInfo {
   name: string
   type: string
@@ -184,16 +185,6 @@ export interface TokenUsageItem {
   time: string
 }
 
-export interface TokenUsageResponse {
-  suc: boolean
-  code?: number
-  info: string
-  data?: Record<string, TokenUsageItem[]>
-}
+export type TokenUsageResponse = ApiResult<Record<string, TokenUsageItem[]>>
 
-export interface ModelPricingResponse {
-  suc: boolean
-  code?: number
-  info: string
-  data?: Record<string, ModelPricingInfo>
-}
+export type ModelPricingResponse = ApiResult<Record<string, ModelPricingInfo>>

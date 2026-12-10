@@ -250,6 +250,8 @@
 import { ref, inject } from 'vue'
 import { useRouter } from 'vue-router'
 import { getBaseApiUrl, setBaseApiUrl } from '@/utils/api'
+import { confirmDestructiveAction } from '@/utils/confirm'
+import { EP } from '@/utils/endpoints'
 import { message } from '@/utils/message'
 import { useRouteStore } from '@/stores/route'
 import { getRequest } from '@/utils/api'
@@ -294,10 +296,22 @@ function goBack() {
   }
 }
 
-function changeUrl() {
+async function changeUrl() {
+  const normalizedUrl = normalizeApiUrl(apiUrl.value)
+  if (normalizedUrl === getBaseApiUrl()) {
+    message.info('API 地址没有变化')
+    return
+  }
+  const confirmed = await confirmDestructiveAction({
+    title: '修改 API 地址',
+    target: normalizedUrl,
+    impact: '将切换后端连接并跳转到登录页；未保存的页面状态会丢失',
+    confirmText: '修改并跳转',
+  })
+  if (!confirmed) return
+
   setTimeout(() => {
     clickEffect.value = false
-    const normalizedUrl = normalizeApiUrl(apiUrl.value)
     apiUrl.value = normalizedUrl
     setBaseApiUrl(normalizedUrl)
     message.success('修改地址成功！')
@@ -335,7 +349,7 @@ async function testConnection() {
 
   testing.value = 2 // 测试中
   try {
-    const testUrl = `${normalizeApiUrl(apiUrl.value)}${prefix}/ping`
+    const testUrl = `${normalizeApiUrl(apiUrl.value)}${prefix}${EP.ping}`
     const resp = await getRequest(testUrl)
     if (resp.data.suc) {
       message.success('连接成功！')

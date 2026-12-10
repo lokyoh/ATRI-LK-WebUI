@@ -189,6 +189,9 @@
 </template>
 
 <script setup lang="ts">
+import { isTransportError } from '@/utils/api-result'
+import { EP } from '@/utils/endpoints'
+import type { ApiResult } from '@/types/api'
 import { ref, onMounted, onUnmounted, inject } from 'vue'
 import { message } from '@/utils/message'
 import { getRequest } from '@/utils/api'
@@ -207,13 +210,7 @@ import {
 const prefix = inject<string>('prefix')
 
 
-interface GetBotInfoResponse {
-  suc: boolean
-  code: number
-  info: string
-  warning?: string
-  data: BotInfo[]
-}
+type GetBotInfoResponse = ApiResult<BotInfo[]> & { data: BotInfo[] }
 
 const botList = ref<BotInfo[]>([])
 
@@ -268,7 +265,7 @@ function stopTick() {
 }
 
 function getBotList() {
-  getRequest(`${prefix}/dashboard/get_bot_list`).then((resp: { data: GetBotInfoResponse }) => {
+  getRequest(`${prefix}${EP.dashboardGetBotList}`).then((resp: { data: GetBotInfoResponse }) => {
     if (resp.data.suc) {
       if (resp.data.warning) {
         message.warning(resp.data.warning)
@@ -284,6 +281,9 @@ function getBotList() {
     } else {
       message.error(resp.data.info)
     }
+  }).catch((error: unknown) => {
+    console.error('getBotList error', error)
+    if (!isTransportError(error)) message.error(error instanceof Error ? error.message : '获取机器人列表失败')
   })
 }
 

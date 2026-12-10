@@ -33,6 +33,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # 只读检查，不带 --fix：带 --fix 的门禁会掩盖本地遗漏的规则问题
+      - name: Lint
+        run: npx oxlint .
+
+      - name: Test
+        run: npm test
+
       - name: Build project
         run: npm run build
 

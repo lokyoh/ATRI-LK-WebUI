@@ -1,5 +1,4 @@
-import { buildWsHandshake, getBaseUrl } from "@/utils/api";
-import { message } from "../message";
+import { buildWsHandshake, getBaseUrl, signOutAndRedirect } from "@/utils/api";
 
 /**
  * 系统状态 WebSocket。
@@ -14,6 +13,9 @@ class StatusWebSocket {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private callback: ((event: MessageEvent) => void) | null = null;
   private manualClose = false;
+  private retry = 0;
+
+  private static readonly MAX_RETRY_DELAY = 15000;
 
   startHeartbeat() {
     this.stopHeartbeat();
@@ -45,6 +47,7 @@ class StatusWebSocket {
     this.ws = new WebSocket(this.url);
 
     this.ws.onopen = () => {
+      this.retry = 0;
       // 握手鉴权：首条消息必须携带 token；心跳在握手报文之后才允许发出
       this.ws?.send(buildWsHandshake());
       this.startHeartbeat();
@@ -60,14 +63,16 @@ class StatusWebSocket {
       if (event.code === 1008) {
         this.callback = null;
         console.error("[WS] 握手被拒绝(1008)，token 无效或未登记:", event.reason);
-        message.warning("登录已失效，请重新登录");
+        signOutAndRedirect("登录已失效，请重新登录");
         return;
       }
-      // 只在仍处于「活跃」状态时重连，避免离页后无限重试
-      message.warning("StatusWebSocket disconnected, reconnecting...");
+      // 只在仍处于「活跃」状态时重连，避免离页后无限重试。
+      // 断线是常态（后端重启、切网），不弹 toast，用指数退避慢慢重试。
+      const delay = Math.min(1000 * 2 ** this.retry, StatusWebSocket.MAX_RETRY_DELAY);
+      this.retry += 1;
       this.reconnectTimer = setTimeout(() => {
         if (this.callback) this.initWebSocket(this.callback);
-      }, 5000);
+      }, delay);
     };
 
     this.ws.onerror = (error) => {

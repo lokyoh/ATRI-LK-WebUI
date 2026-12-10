@@ -1,5 +1,4 @@
-import { getBaseUrl } from "@/utils/api";
-import { message } from "../message";
+import { getBaseUrl, signOutAndRedirect } from "@/utils/api";
 
 /**
  * 日志 WebSocket。
@@ -74,7 +73,7 @@ class LogWebSocket {
         this.callback = null;
         this.onState = null;
         console.error("[WS] 握手被拒绝(1008)，token 无效或未登记:", event.reason);
-        message.warning("登录已失效，请重新登录");
+        signOutAndRedirect("登录已失效，请重新登录");
         return;
       }
       const delay = Math.min(1000 * 2 ** this.retry, LogWebSocket.MAX_RETRY_DELAY);
@@ -94,6 +93,8 @@ class LogWebSocket {
       this.reconnectTimer = null;
     }
     if (this.ws) {
+      // 旧 socket 已入队的帧还可能派发，回调换了主人就会串到新连接里
+      this.ws.onmessage = null;
       this.ws.onclose = null;
       this.ws.close();
       this.ws = null;

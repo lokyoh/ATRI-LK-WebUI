@@ -1,5 +1,15 @@
 <template>
   <div class="plugin-list-container h-full overflow-auto">
+    <el-alert
+      v-if="listError"
+      :title="listError"
+      type="error"
+      show-icon
+      :closable="false"
+      class="m-4"
+    >
+      <el-button text type="primary" @click="getPluginList">重试</el-button>
+    </el-alert>
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 p-4">
       <div
         v-for="data in dataList"
@@ -54,7 +64,11 @@
               title="切换插件状态"
               @click.stop
             >
-              <MySwitch v-model="data.status" @change="onSwitchChange(data, $event)" />
+              <MySwitch
+                v-model="data.status"
+                :disabled="!!listError"
+                @change="onSwitchChange(data, $event)"
+              />
               <span
                 class="ml-2 text-xs"
                 :style="{
@@ -73,6 +87,7 @@
               title="插件配置"
               baseClass="hover:scale-110"
               activeClass="bg-blue-100 text-blue-600 hover:bg-blue-200 hover:text-blue-800"
+              :disabled="!!listError"
               @click.stop="openSetting(data)"
             />
 
@@ -84,6 +99,7 @@
               title="卸载插件"
               :base-class="'hover:scale-110'"
               :active-class="'bg-purple-100 text-purple-600 hover:bg-purple-200 hover:text-purple-800'"
+              :disabled="!!listError"
               @click="uninstallPlugin(data)"
             />
           </div>
@@ -100,12 +116,16 @@
 
     <!-- 插件详情对话框 -->
     <NeonDialog
-      v-model:visible="detailDialogVisible"
+      :visible="detailDialogVisible"
+      @update:visible="handleDetailVisible"
+      :confirm-text="configSaving ? '保存中…' : '保存配置'"
+      :confirm-loading="configSaving"
+      :confirm-disabled="!configLoaded || configLoading"
       title="插件详情"
       icon-class="info"
       @confirm="handleDetailConfirm"
       class="detail-dialog"
-      :close-on-click-modal="true"
+      :close-on-click-modal="false"
     >
       <div v-if="currentPluginDetail" class="detail-content">
         <!-- 基本信息 -->
@@ -163,7 +183,19 @@
           <h4 class="font-bold mb-2" :style="{ color: 'var(--primary-color)' }">
             <i class="fas fa-cog mr-2"></i>配置设置
           </h4>
-          <div class="space-y-4">
+          <div v-if="configLoading" class="py-8 text-center" role="status">
+            正在读取插件配置…
+          </div>
+          <div v-else-if="configError" class="py-6 text-center" role="alert">
+            <p class="mb-3" :style="{ color: 'var(--el-color-danger)' }">{{ configError }}</p>
+            <el-button
+              :loading="configLoading"
+              @click="currentPluginDetail && fetchPluginConfig(currentPluginDetail.plugin_name)"
+            >
+              重试
+            </el-button>
+          </div>
+          <div v-else-if="configLoaded" class="space-y-4">
             <!-- 第一行：启用状态和白名单模式 -->
             <div class="grid grid-cols-2 gap-4">
               <div
@@ -345,7 +377,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, inject, h, render } from 'vue'
+import { isTransportError } from '@/utils/api-result'
+import { EP } from '@/utils/endpoints'
+import { ref, computed, onMounted, inject } from 'vue'
 import { useRouter } from 'vue-router'
 import UpdateDialog from './UpdateDialog.vue'
 import NormalButton from '@/components/ui/NormalButton.vue'
@@ -354,54 +388,14 @@ import NeonDialog from '@/components/ui/NeonDialog.vue'
 import NeonInput from '@/components/ui/NeonInput.vue'
 import NekoSelect from '@/components/ui/NekoSelect.vue'
 import TagInput from '@/components/ui/TagInput.vue'
-import CuteConfirm from '@/components/ui/CuteConfirm.vue'
 import { getRequest, postRequest } from '@/utils/api'
 import { getLoading } from '@/utils/loading'
 import { message } from '@/utils/message'
+import { confirmDestructiveAction } from '@/utils/confirm'
+import { ElMessageBox } from 'element-plus'
 
 const prefix = inject<string>('prefix') as string
 const router = useRouter()
-
-// 创建确认对话框的辅助函数
-const showCuteConfirm = (options: {
-  title: string
-  message: string
-  cancelButtonText?: string
-  confirmButtonText?: string
-  type?: 'info' | 'warning' | 'error'
-}): Promise<boolean> => {
-  return new Promise((resolve) => {
-    const container = document.createElement('div')
-    document.body.appendChild(container)
-
-    const props = ref({
-      visible: true,
-      ...options,
-    })
-
-    const vnode = h(CuteConfirm, {
-      ...props.value,
-      onConfirm: () => {
-        cleanup()
-        resolve(true)
-      },
-      onCancel: () => {
-        cleanup()
-        resolve(false)
-      },
-    })
-
-    const cleanup = () => {
-      props.value.visible = false
-      setTimeout(() => {
-        render(null, container)
-        document.body.removeChild(container)
-      }, 300)
-    }
-
-    render(vnode, container)
-  })
-}
 
 interface PluginData {
   id: string | number
@@ -436,10 +430,17 @@ interface PluginData {
 }
 
 const dataList = ref<PluginData[]>([])
+const listError = ref('')
 const pluginModule = ref<string>('')
 const dialogVisible = ref(false)
 const detailDialogVisible = ref(false)
 const currentPluginDetail = ref<PluginData | null>(null)
+const configLoading = ref(false)
+const configLoaded = ref(false)
+const configError = ref('')
+const configSaving = ref(false)
+let configRequestId = 0
+let detailSnapshot = ''
 
 // 编辑数据
 interface EditData {
@@ -530,13 +531,14 @@ onMounted(() => {
 
 function getPluginList() {
   const loading = getLoading('.plugin-list-container')
+  listError.value = ''
 
   const params: Record<string, string | string[]> = {}
   if (props.pluginType) {
     params.plugin_type = [props.pluginType]
   }
 
-  getRequest(`${prefix}/plugin/get_plugin_list`, params)
+  getRequest(`${prefix}${EP.pluginGetPluginList}`, params)
     .then((resp) => {
       if (resp.data.suc) {
         dataList.value = Array.isArray(resp.data.data) ? resp.data.data : []
@@ -544,29 +546,34 @@ function getPluginList() {
           message.warning(resp.data.warning)
         }
       } else {
-        message.error(resp.data.info || '获取插件列表失败')
-        dataList.value = []
+        listError.value = resp.data.info || '获取插件列表失败'
+        message.error(listError.value)
       }
     })
     .catch((error) => {
-      message.error('请求插件列表失败：' + error)
-      dataList.value = []
+      listError.value = '请求插件列表失败：' + error
+      if (!isTransportError(error)) message.error(listError.value)
     })
     .finally(() => loading.close())
 }
 
 function onSwitchChange(data: PluginData, newStatus: boolean) {
-  postRequest(`${prefix}/plugin/change_switch`, {
+  postRequest(`${prefix}${EP.pluginChangeSwitch}`, {
     service: data.plugin_name,
     status: newStatus,
-  }).then((resp) => {
-    if (resp.data.suc) {
-      message.success(resp.data.info)
-      getPluginList()
-    } else {
-      message.error(resp.data.info)
-    }
   })
+    .then((resp) => {
+      if (resp.data.suc) {
+        message.success(resp.data.info)
+        getPluginList()
+      } else {
+        message.error(resp.data.info)
+      }
+    })
+    .catch((error: unknown) => {
+      console.error('changeSwitch error', error)
+      if (!isTransportError(error)) message.error(error instanceof Error ? error.message : '切换插件状态失败')
+    })
 }
 
 function openSetting(data: PluginData) {
@@ -583,97 +590,99 @@ function closeSetting(updated?: boolean) {
 }
 
 async function uninstallPlugin(data: PluginData) {
-  const result = await showCuteConfirm({
-    title: '卸载确认',
-    message: `确定要卸载插件 "${data.plugin_name}" 吗？`,
-    cancelButtonText: '我再想想',
-    confirmButtonText: '狠心卸载',
-    type: 'warning',
+  const confirmed = await confirmDestructiveAction({
+    title: '卸载插件',
+    target: data.plugin_name,
+    impact: '该插件将从当前机器人环境移除',
+    confirmText: '确认卸载',
   })
+  if (!confirmed) return
 
-  if (result) {
-    try {
-      postRequest(`${prefix}/store/remove_plugin`, {
-        id: data.id,
-      }).then((resp) => {
-        if (resp.data.suc) {
-          if (resp.data.warning) {
-            message.warning(resp.data.warning)
-          } else {
-            message.success(resp.data.info)
-            getPluginList()
-          }
-        } else {
-          message.error(resp.data.info || '卸载失败')
-        }
-      })
-    } catch (error: unknown) {
-      message.error('卸载失败：' + (error instanceof Error ? error.message : String(error)))
+  try {
+    // 后端 PluginRequest 必填 service：传 id 会直接 422
+    const resp = await postRequest(`${prefix}${EP.storeRemovePlugin}`, {
+      service: data.plugin_name,
+    })
+    if (resp.data.suc) {
+      if (resp.data.warning) message.warning(resp.data.warning)
+      else {
+        message.success(resp.data.info)
+        getPluginList()
+      }
+    } else {
+      message.error(resp.data.info || '卸载失败')
     }
-  } else {
-    console.log('取消卸载')
+  } catch (error: unknown) {
+    message.error('卸载失败：' + (error instanceof Error ? error.message : String(error)))
   }
 }
 
 function showDetail(data: PluginData) {
   currentPluginDetail.value = data
   detailDialogVisible.value = true
-
-  // 单独请求获取插件配置数据
-  fetchPluginConfig(data.plugin_name)
+  configLoaded.value = false
+  configError.value = ''
+  void fetchPluginConfig(data.plugin_name)
 }
 
-// 获取插件配置数据
-function fetchPluginConfig(pluginName: string) {
-  getRequest(`${prefix}/plugin/get_plugin`, { service: pluginName })
-    .then((resp) => {
-      if (resp.data.suc && resp.data.data) {
-        const pluginData = resp.data.data
-        // 初始化编辑数据 - 所有插件都显示配置信息
-        if (pluginData.configs) {
-          const configs = pluginData.configs
-          editData.value = {
-            configs: {
-              enabled: configs.enabled ?? true,
-              disable_user: [...(configs.disable_user ?? [])],
-              disable_group: [...(configs.disable_group ?? [])],
-              white_list_mode: configs.white_list_mode ?? false,
-              white_list: [...(configs.white_list ?? [])],
-              cd: configs.cd ?? 0,
-              max_count: configs.max_count ?? 0,
-              limit_window: configs.limit_window ?? 0,
-              limit_scope: configs.limit_scope ?? 'user',
-              block_type: [...(configs.block_type ?? [])],
-              parent: configs.parent ?? null,
-              ignore_statistics: configs.ignore_statistics ?? false,
-              ignore_prompt: configs.ignore_prompt ?? false,
-              min_level: configs.min_level ?? 0,
-              withdraw_delay: configs.withdraw_delay ?? 0,
-              concurrency: configs.concurrency ?? 0,
-            },
+async function fetchPluginConfig(pluginName: string) {
+  const requestId = ++configRequestId
+  configLoading.value = true
+  configLoaded.value = false
+  configError.value = ''
+  try {
+    const resp = await getRequest(`${prefix}${EP.pluginGetPlugin}`, { service: pluginName })
+    if (requestId !== configRequestId) return
+    if (!resp.data.suc || !resp.data.data) {
+      throw new Error(resp.data.info || '服务器没有返回插件配置')
+    }
+
+    // 没有 configs 不算读失败：允许用默认值补一份配置再保存
+    const configs = resp.data.data.configs
+    editData.value = {
+      configs: configs
+        ? {
+            enabled: configs.enabled ?? true,
+            disable_user: [...(configs.disable_user ?? [])],
+            disable_group: [...(configs.disable_group ?? [])],
+            white_list_mode: configs.white_list_mode ?? false,
+            white_list: [...(configs.white_list ?? [])],
+            cd: configs.cd ?? 0,
+            max_count: configs.max_count ?? 0,
+            limit_window: configs.limit_window ?? 0,
+            limit_scope: configs.limit_scope ?? 'user',
+            block_type: [...(configs.block_type ?? [])],
+            parent: configs.parent ?? null,
+            ignore_statistics: configs.ignore_statistics ?? false,
+            ignore_prompt: configs.ignore_prompt ?? false,
+            min_level: configs.min_level ?? 0,
+            withdraw_delay: configs.withdraw_delay ?? 0,
+            concurrency: configs.concurrency ?? 0,
           }
-        } else {
-          console.warn('插件数据中没有 configs 字段')
-          // 即使没有 configs 也初始化默认值
-          editData.value = { configs: DEFAULT_CONFIGS() }
-        }
-      } else {
-        console.warn('获取插件数据失败或无数据:', resp.data)
-      }
-    })
-    .catch((error) => {
-      console.error('获取插件配置失败:', error)
-      // 错误时也初始化默认值
-      editData.value = { configs: DEFAULT_CONFIGS() }
-    })
+        : DEFAULT_CONFIGS(),
+    }
+    configLoaded.value = true
+    detailSnapshot = JSON.stringify(editData.value)
+  } catch (error) {
+    if (requestId !== configRequestId) return
+    console.error('获取插件配置失败:', error)
+    configError.value = `获取插件配置失败：${error instanceof Error ? error.message : String(error)}`
+  } finally {
+    if (requestId === configRequestId) configLoading.value = false
+  }
 }
 
 // 处理详情对话框确认
 async function handleDetailConfirm() {
-  if (!currentPluginDetail.value) {
-    detailDialogVisible.value = false
-    return
-  }
+  if (configSaving.value || !configLoaded.value || !currentPluginDetail.value) return
+  const pluginName = currentPluginDetail.value.plugin_name
+  const confirmed = await confirmDestructiveAction({
+    title: '覆盖插件配置',
+    target: pluginName,
+    impact: '将使用当前表单内容覆盖该插件的现有配置',
+    confirmText: '覆盖配置',
+  })
+  if (!confirmed) return
 
   // 直接使用 editData，无需转换
   const configs = {
@@ -695,9 +704,10 @@ async function handleDetailConfirm() {
     concurrency: editData.value.configs.concurrency,
   }
 
+  configSaving.value = true
   try {
-    const resp = await postRequest!(`${prefix}/plugin/update_plugin`, {
-      service: currentPluginDetail.value.plugin_name,
+    const resp = await postRequest!(`${prefix}${EP.pluginUpdatePlugin}`, {
+      service: pluginName,
       configs,
     })
     if (resp.data.suc) {
@@ -706,6 +716,7 @@ async function handleDetailConfirm() {
       } else {
         message?.success(resp.data.info)
       }
+      detailSnapshot = ''
       detailDialogVisible.value = false
       getPluginList()
     } else {
@@ -714,7 +725,30 @@ async function handleDetailConfirm() {
   } catch (error) {
     console.error('更新插件失败:', error)
     message?.error('更新插件失败')
+  } finally {
+    configSaving.value = false
   }
+}
+
+const isDetailDirty = () =>
+  detailSnapshot !== '' && detailSnapshot !== JSON.stringify(editData.value)
+
+// 关闭详情前确认未保存的配置改动
+async function handleDetailVisible(visible: boolean) {
+  if (!visible && configSaving.value) return
+  if (!visible && isDetailDirty()) {
+    try {
+      await ElMessageBox.confirm('有未保存的配置修改，确定放弃吗？', '放弃修改', {
+        confirmButtonText: '放弃',
+        cancelButtonText: '继续编辑',
+        type: 'warning',
+      })
+    } catch {
+      return
+    }
+  }
+  if (!visible) detailSnapshot = ''
+  detailDialogVisible.value = visible
 }
 </script>
 

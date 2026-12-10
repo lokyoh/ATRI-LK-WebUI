@@ -13,7 +13,7 @@
         <el-button
           type="primary"
           :loading="submitting"
-          :disabled="loading || fields.length === 0"
+          :disabled="loading || fields.length === 0 || !!loadError"
           @click="saveSettings"
         >
           保存设置
@@ -22,8 +22,13 @@
     </div>
 
     <div v-loading="loading" class="settings-content">
+      <!-- 失败优先展示错误，避免旧数据看起来像「加载成功」 -->
+      <div v-if="loadError" class="load-error" role="alert">
+        <p>{{ loadError }}</p>
+        <el-button :loading="loading" @click="loadSettings">重试</el-button>
+      </div>
       <ConfigSections
-        v-if="fields.length && sections.length"
+        v-else-if="fields.length && sections.length"
         :sections="sections"
         :fields="fields"
         :json-drafts="jsonDrafts"
@@ -49,6 +54,8 @@
 </template>
 
 <script setup lang="ts">
+import { EP } from '@/utils/endpoints'
+import type { ApiResult } from '@/types/api'
 import { inject, onMounted, ref } from 'vue'
 import DictChildren from '@/components/plugin/DictChildren.vue'
 import ConfigSections from '@/components/plugin/ConfigSections.vue'
@@ -60,12 +67,7 @@ import type {
 import { getRequest, postRequest } from '@/utils/api'
 import { message } from '@/utils/message'
 
-interface SettingsResponse {
-  suc: boolean
-  info: string
-  warning?: string
-  data?: PluginConfigSchema
-}
+type SettingsResponse = ApiResult<PluginConfigSchema>
 
 const prefix = inject<string>('prefix', '/atri/api')
 const fields = ref<PluginConfigField[]>([])
@@ -75,6 +77,7 @@ const jsonErrors = ref<Record<string, string>>({})
 const loading = ref(false)
 const submitting = ref(false)
 const schemaInfo = ref('')
+const loadError = ref('')
 
 onMounted(() => {
   void loadSettings()
@@ -82,12 +85,12 @@ onMounted(() => {
 
 async function loadSettings() {
   loading.value = true
+  loadError.value = ''
   try {
-    const resp = await getRequest(`${prefix}/agent/get_settings`)
+    const resp = await getRequest(`${prefix}${EP.agentGetSettings}`)
     const payload = resp.data as SettingsResponse
     if (!payload.suc || !payload.data) {
-      message.error(payload.info || '获取配置失败')
-      return
+      throw new Error(payload.info || '获取配置失败')
     }
     if (!Array.isArray(payload.data.fields)) {
       throw new TypeError('Agent 配置响应缺少 fields schema')
@@ -102,7 +105,8 @@ async function loadSettings() {
     initializeJsonDrafts(fields.value)
   } catch (error) {
     console.error('获取 Agent 配置失败:', error)
-    message.error(error instanceof Error ? `获取配置失败：${error.message}` : '获取配置失败')
+    loadError.value = error instanceof Error ? `获取配置失败：${error.message}` : '获取配置失败'
+    message.error(loadError.value)
   } finally {
     loading.value = false
   }
@@ -256,7 +260,7 @@ async function saveSettings() {
 
   submitting.value = true
   try {
-    const resp = await postRequest(`${prefix}/agent/set_settings`, collectValues(fields.value))
+    const resp = await postRequest(`${prefix}${EP.agentSetSettings}`, collectValues(fields.value))
     const payload = resp.data as SettingsResponse
     if (payload.suc) {
       if (payload.warning) {
@@ -319,5 +323,15 @@ async function saveSettings() {
 
 .settings-content {
   min-height: 0;
+}
+
+.load-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 32px 16px;
+  color: var(--el-color-danger);
+  text-align: center;
 }
 </style>

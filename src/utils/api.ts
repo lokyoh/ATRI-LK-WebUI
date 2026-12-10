@@ -1,6 +1,17 @@
-import axios, { type AxiosResponse, type InternalAxiosRequestConfig } from "axios";
+import axios, {
+  type AxiosRequestConfig,
+  type AxiosResponse,
+  type InternalAxiosRequestConfig,
+} from "axios";
 import router from "../router";
 import { message } from "@/utils/message";
+import {
+  ENGLISH_AUTH_DETAIL,
+  formatDetail,
+  isAuthFailure,
+  isBusinessFailure,
+  toBusinessError,
+} from "@/utils/api-result";
 
 // 类型定义
 interface ResponseData<T = unknown> {
@@ -21,8 +32,41 @@ interface ErrorResponse {
   message?: string;
 }
 
+// 独立实例：拦截器只接管本应用的请求，不影响第三方库（目前没有，但避免以后踩到）。
+// 全局 timeout 给 0：插件安装/更新、备份、系统更新都是同步长任务，超时会直接掐断。
+const http = axios.create({ timeout: 0 });
+
+// 凭证失效：清 cookie 与登录态，回登录页并保留原地址。
+// 之前只跳转不清态，路由守卫仍放行，形成「进去又被踢出来」的循环。
+let lastSignOutAt = 0;
+
+export const signOutAndRedirect = (reason?: string) => {
+  clearCookie("tokenStr");
+  window.sessionStorage.removeItem("isAuthenticated");
+
+  // 并发请求同时 401 时只提示一次
+  const now = Date.now();
+  if (now - lastSignOutAt > 3000) {
+    lastSignOutAt = now;
+    message.error(reason || "登录验证失败或已失效，请重新登录");
+  }
+
+  const current = router.currentRoute.value;
+  if (current.path === "/") return;
+  router.replace({
+    path: "/",
+    query: current.fullPath ? { redirect: current.fullPath } : {},
+  });
+};
+
+const handleAuthFailure = (detail: ResponseData["detail"]) => {
+  const text = formatDetail(detail);
+  // 401 的默认 detail 是英文，别直接展示给用户
+  signOutAndRedirect(ENGLISH_AUTH_DETAIL.test(text) ? "" : text);
+};
+
 // 请求拦截器
-axios.interceptors.request.use(
+http.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
     const token = getCookie("tokenStr");
     if (token) {
@@ -38,7 +82,7 @@ axios.interceptors.request.use(
 );
 
 // 响应拦截器
-axios.interceptors.response.use(
+http.interceptors.response.use(
   (success: AxiosResponse<ResponseData>) => {
     const { status, data } = success;
 
@@ -50,12 +94,11 @@ axios.interceptors.response.use(
       setCookie("tokenStr", `Bearer ${refreshedToken}`, TOKEN_COOKIE_DAYS);
     }
 
-    // 业务逻辑错误
+    // 业务逻辑错误：suc === false 一律 reject，失败不再被当成成功往下走
     if (status === 200) {
-      // 检查业务状态码
-      if (data.status && [500, 999, 998].includes(data.status)) {
-        message.error(data.info || "业务处理错误");
-        return Promise.reject(data);
+      if (isBusinessFailure(data)) {
+        console.warn("[API] 业务失败:", data);
+        return Promise.reject(toBusinessError(data));
       }
       // 返回整个 response 对象，而不是 success.data
       return success;
@@ -68,19 +111,12 @@ axios.interceptors.response.use(
       if (error.response) {
         const { status, data } = error.response;
 
-        if (status === 504 || status === 404) {
+        if (isAuthFailure(status, formatDetail(data?.detail))) {
+          handleAuthFailure(data?.detail);
+        } else if (status === 504 || status === 404) {
           message.error("服务器被吃了┭┮﹏┭┮");
         } else if (status === 405) {
           message.error("服务器配置不正确捏");
-        } else if (status === 400) {
-          if (data.detail) {
-            message.error(String(data.detail));
-          }
-
-          const path = router.currentRoute.value.path;
-          if (path !== "/") {
-            router.replace("/");
-          }
         } else {
           if (data?.detail) {
             if (Array.isArray(data.detail) && data.detail[0]?.msg) {
@@ -172,8 +208,9 @@ const buildUrl = (url: string): string => {
 };
 
 // 传送json格式的post请求
-export const postRequest = (url: string, params?: unknown) => {
-  return axios({
+export const postRequest = (url: string, params?: unknown, config?: AxiosRequestConfig) => {
+  return http({
+    ...config,
     method: "post",
     url: buildUrl(url),
     data: params,
@@ -181,8 +218,9 @@ export const postRequest = (url: string, params?: unknown) => {
 };
 
 // 传递json的put请求
-export const putRequest = (url: string, params?: unknown) => {
-  return axios({
+export const putRequest = (url: string, params?: unknown, config?: AxiosRequestConfig) => {
+  return http({
+    ...config,
     method: "put",
     url: buildUrl(url),
     data: params,
@@ -191,7 +229,7 @@ export const putRequest = (url: string, params?: unknown) => {
 
 // 传递json的get请求
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const getRequest = (url: string, params?: any) => {
+export const getRequest = (url: string, params?: any, config?: AxiosRequestConfig) => {
   let finalUrl = url;
 
   if (params && Object.keys(params).length) {
@@ -214,15 +252,17 @@ export const getRequest = (url: string, params?: any) => {
       finalUrl += (finalUrl.includes("?") ? "&" : "?") + queryParams.join("&");
     }
   }
-  return axios({
+  return http({
+    ...config,
     method: "get",
     url: buildUrl(finalUrl),
   });
 };
 
 // 传递json的delete请求
-export const deleteRequest = (url: string, params?: unknown) => {
-  return axios({
+export const deleteRequest = (url: string, params?: unknown, config?: AxiosRequestConfig) => {
+  return http({
+    ...config,
     method: "delete",
     url: buildUrl(url),
     data: params,

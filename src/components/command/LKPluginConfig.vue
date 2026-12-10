@@ -9,8 +9,12 @@
     </header>
 
     <div v-loading="loading" class="config-content">
+      <div v-if="loadError" class="load-error" role="alert">
+        <p>{{ loadError }}</p>
+        <el-button :loading="loading" @click="loadConfig">重试</el-button>
+      </div>
       <ConfigSections
-        v-if="fields.length && sections.length"
+        v-else-if="fields.length && sections.length"
         :sections="sections"
         :fields="fields"
         :json-drafts="{}"
@@ -31,7 +35,7 @@
       <el-button
         type="primary"
         :loading="saving"
-        :disabled="loading || fields.length === 0"
+        :disabled="loading || fields.length === 0 || !!loadError"
         @click="saveConfig"
       >
         保存配置
@@ -41,6 +45,7 @@
 </template>
 
 <script setup lang="ts">
+import { EP } from '@/utils/endpoints'
 import { inject, onMounted, ref } from 'vue'
 import DictChildren from '@/components/plugin/DictChildren.vue'
 import ConfigSections from '@/components/plugin/ConfigSections.vue'
@@ -57,6 +62,7 @@ const fields = ref<PluginConfigField[]>([])
 const sections = ref<PluginConfigSection[]>([])
 const loading = ref(false)
 const saving = ref(false)
+const loadError = ref('')
 
 onMounted(() => {
   void loadConfig()
@@ -64,11 +70,11 @@ onMounted(() => {
 
 async function loadConfig() {
   loading.value = true
+  loadError.value = ''
   try {
-    const resp = await getRequest(`${prefix}/plugin/get_plugin_config`, { service: 'LK插件' })
+    const resp = await getRequest(`${prefix}${EP.pluginGetPluginConfig}`, { service: 'LK插件' })
     if (!resp.data.suc || !resp.data.data) {
-      message.error(resp.data.info || '获取 LK 插件配置失败')
-      return
+      throw new Error(resp.data.info || '获取 LK 插件配置失败')
     }
 
     const schema = resp.data.data as PluginConfigSchema
@@ -79,7 +85,8 @@ async function loadConfig() {
     sections.value = schema.sections ?? []
   } catch (error) {
     console.error('获取 LK 插件配置失败:', error)
-    message.error(error instanceof Error ? `获取配置失败：${error.message}` : '获取配置失败')
+    loadError.value = error instanceof Error ? `获取配置失败：${error.message}` : '获取配置失败'
+    message.error(loadError.value)
   } finally {
     loading.value = false
   }
@@ -101,7 +108,7 @@ function collectValues(configFields: PluginConfigField[]): Record<string, unknow
 async function saveConfig() {
   saving.value = true
   try {
-    const resp = await postRequest(`${prefix}/plugin/update_plugin_config`, {
+    const resp = await postRequest(`${prefix}${EP.pluginUpdatePluginConfig}`, {
       service: 'LK插件',
       configs: collectValues(fields.value),
     })
@@ -170,6 +177,16 @@ async function saveConfig() {
   min-height: 0;
   overflow: auto;
   padding: 1rem;
+}
+
+.load-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 32px 16px;
+  color: var(--el-color-danger);
+  text-align: center;
 }
 
 .config-footer {

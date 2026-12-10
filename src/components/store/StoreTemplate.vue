@@ -213,6 +213,16 @@
           border: '1px solid var(--el-border-color-light)',
         }"
       >
+        <el-alert
+          v-if="storeError"
+          :title="storeError"
+          type="error"
+          show-icon
+          :closable="false"
+          class="mb-3"
+        >
+          <el-button text type="primary" @click="getPluginList">重试</el-button>
+        </el-alert>
         <div v-if="filterTableData.length" class="card-grid">
           <div v-for="plugin in paginatedTableData" :key="plugin.name" class="plugin-card">
             <div class="plugin-card__header">
@@ -297,6 +307,7 @@
             <div class="plugin-card__actions">
               <my-button
                 v-if="!installPlugin.includes(plugin.name)"
+                :disabled="!!storeError"
                 icon="download"
                 text="安装"
                 :iconSize="16"
@@ -311,6 +322,7 @@
               />
               <my-button
                 v-if="installPlugin.includes(plugin.name)"
+                :disabled="!!storeError"
                 icon="update"
                 :text="plugin.need_update ? '更新' : '重装'"
                 :iconSize="16"
@@ -325,6 +337,7 @@
               />
               <my-button
                 v-if="installPlugin.includes(plugin.name)"
+                :disabled="!!storeError"
                 icon="remove"
                 text="删除"
                 :iconSize="16"
@@ -339,6 +352,11 @@
               />
             </div>
           </div>
+        </div>
+        <div v-else-if="storeError" class="empty-state" role="alert">
+          <div class="empty-state__icon">⚠️</div>
+          <div class="empty-state__text">{{ storeError }}</div>
+          <el-button text type="primary" @click="getPluginList">重试</el-button>
         </div>
         <div v-else class="empty-state">
           <div class="empty-state__icon">✨</div>
@@ -365,70 +383,26 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, inject, h, render, watch } from 'vue'
+import { EP } from '@/utils/endpoints'
+import type { ApiResult } from '@/types/api'
+import { ref, computed, onMounted, onUnmounted, inject, watch } from 'vue'
 import { Search } from '@element-plus/icons-vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import MyButton from '../ui/MyButton.vue'
 import SvgIcon from '@/components/SvgIcon/SvgIcon.vue'
-import CuteConfirm from '../ui/CuteConfirm.vue'
 import { getRequest, postRequest } from '@/utils/api'
 import { message } from '@/utils/message'
 import { getLoading } from '@/utils/loading'
+import { confirmDestructiveAction } from '@/utils/confirm'
 
 const prefix = inject<string>('prefix', '')
-
-// 创建确认对话框的辅助函数
-const showCuteConfirm = (options: {
-  title: string
-  message: string
-  cancelButtonText?: string
-  confirmButtonText?: string
-  type?: 'info' | 'warning' | 'error'
-}): Promise<boolean> => {
-  return new Promise((resolve) => {
-    const container = document.createElement('div')
-    document.body.appendChild(container)
-
-    const props = ref({
-      visible: true,
-      ...options,
-    })
-
-    const vnode = h(CuteConfirm, {
-      ...props.value,
-      onConfirm: () => {
-        cleanup()
-        resolve(true)
-      },
-      onCancel: () => {
-        cleanup()
-        resolve(false)
-      },
-    })
-
-    const cleanup = () => {
-      props.value.visible = false
-      setTimeout(() => {
-        render(null, container)
-        document.body.removeChild(container)
-      }, 300)
-    }
-
-    render(vnode, container)
-  })
-}
 
 interface PluginListData {
   plugin_list: PluginData[]
   install_plugin: string[]
 }
 
-interface APIResponse {
-  suc: boolean
-  info?: string
-  warning?: string
-  data?: PluginListData | unknown
-}
+type APIResponse = ApiResult
 
 interface ProgressItem {
   name: string
@@ -478,6 +452,7 @@ interface PluginData {
 const authorIcon = ref('author-red')
 const authorList = ref<string[]>([])
 const tableData = ref<PluginData[]>([])
+const storeError = ref('')
 const search = ref('')
 const installPlugin = ref<string[]>([])
 const currentPage = ref(1)
@@ -645,7 +620,7 @@ const handleCheckUpdates = async () => {
   checkingUpdates.value = true
   const loading = getLoading('.store-content-panel', { text: '正在检查更新喵...' })
   try {
-    const response = await postRequest(`${prefix}/store/check_updates`, {})
+    const response = await postRequest(`${prefix}${EP.storeCheckUpdates}`, {})
     const resp = response.data as APIResponse
     if (resp?.suc) {
       const result = (resp.data || {}) as Record<string, [string, string] | null>
@@ -669,7 +644,7 @@ const handleRefreshIndex = async () => {
   indexing.value = true
   const loading = getLoading('.store-content-panel')
   try {
-    const response = await postRequest(`${prefix}/store/refresh_plugin_store`, {})
+    const response = await postRequest(`${prefix}${EP.storeRefreshPluginStore}`, {})
     const resp = response.data as APIResponse
     if (resp?.suc) {
       message?.success({ message: resp.info || '已刷新商店索引' })
@@ -687,170 +662,144 @@ const handleRefreshIndex = async () => {
 }
 
 const handleRestart = async () => {
-  const result = await showCuteConfirm({
-    title: '重启确认',
-    message: `确定要重启系统吗？`,
-    cancelButtonText: '我再想想',
-    confirmButtonText: '确认重启',
-    type: 'warning',
+  const confirmed = await confirmDestructiveAction({
+    title: '重启系统',
+    target: 'ATRI-LK 机器人服务',
+    impact: '服务将立即重启，当前操作中的请求可能中断',
+    confirmText: '确认重启',
   })
+  if (!confirmed) return
 
-  if (result) {
-    const loading = getLoading('.store-content-panel')
-
-    postRequest(`${prefix}/configure/restart`, {})
-      .then((response) => {
-        loading.close()
-        stopProgressPolling()
-        const resp = response.data as APIResponse
-        if (resp.suc) {
-          message?.success({ message: resp.info || '重启命令已执行!' })
-        } else {
-          message?.error({ message: resp.info || '重启失败' })
-        }
-      })
-      .catch((error) => {
-        loading.close()
-        stopProgressPolling()
-        message?.error({ message: '重启过程中发生错误：' + (error.message || error) })
-        console.error('[StoreTemplate] Restart error:', error)
-      })
-  } else {
-    message?.info({ message: '已取消重启' })
-  }
+  const loading = getLoading('.store-content-panel')
+  postRequest(`${prefix}${EP.configureRestart}`, {})
+    .then((response) => {
+      loading.close()
+      stopProgressPolling()
+      const resp = response.data as APIResponse
+      if (resp.suc) {
+        message?.success({ message: resp.info || '重启命令已执行!' })
+      } else {
+        message?.error({ message: resp.info || '重启失败' })
+      }
+    })
+    .catch((error) => {
+      loading.close()
+      stopProgressPolling()
+      message?.error({ message: '重启过程中发生错误：' + (error.message || error) })
+      console.error('[StoreTemplate] Restart error:', error)
+    })
 }
 
 const handleUpdate = async (_i: number, data: PluginData) => {
   const isLatest = !data.need_update
-  const result = await showCuteConfirm({
-    title: isLatest ? '重装确认' : '更新确认',
-    message: isLatest
-      ? `该插件已是最新版本，确定要重新下载安装吗？`
-      : `确定要更新这个插件吗`,
-    cancelButtonText: '我再想想',
-    confirmButtonText: '无视风险强制更新',
-    type: 'warning',
+  const confirmed = await confirmDestructiveAction({
+    title: isLatest ? '重装插件' : '更新插件',
+    target: data.name,
+    impact: isLatest ? '重新下载安装当前版本' : `将插件更新到 ${data.remote_version || '最新版本'}`,
+    confirmText: isLatest ? '确认重装' : '确认更新',
   })
+  if (!confirmed) return
 
-  if (result) {
-    pollProgress(data.name)
-    const loading = getLoading('.store-content-panel', { text: '正在处理喵...' })
-    activeLoading = loading
+  pollProgress(data.name)
+  const loading = getLoading('.store-content-panel', { text: '正在处理喵...' })
+  activeLoading = loading
 
-    // 确认框的按钮文案是「无视风险强制更新」，这里如实传 force：
-    // 否则「已是最新」时点了也更新不了，按钮名不副实
-    postRequest(`${prefix}/store/update_plugin`, {
-      service: data.name,
-      force: true,
-    })
-      .then((response) => {
-        loading.close()
-        stopProgressPolling()
-        const resp = response.data as APIResponse
-        if (resp.suc) {
-          if (resp.warning) {
-            message?.warning({ message: resp.warning })
-          } else {
-            message?.success({ message: resp.info || '插件更新成功!' })
-            getPluginList()
-          }
-        } else {
-          message?.error({ message: resp.info || '插件更新失败' })
+  postRequest(`${prefix}${EP.storeUpdatePlugin}`, {
+    service: data.name,
+    force: true,
+  })
+    .then((response) => {
+      loading.close()
+      stopProgressPolling()
+      const resp = response.data as APIResponse
+      if (resp.suc) {
+        if (resp.warning) message?.warning({ message: resp.warning })
+        else {
+          message?.success({ message: resp.info || '插件更新成功!' })
+          getPluginList()
         }
-      })
-      .catch((error) => {
-        loading.close()
-        stopProgressPolling()
-        message?.error({ message: '更新过程中发生错误：' + (error.message || error) })
-        console.error('[Plugin Store] Update error:', error)
-      })
-  } else {
-    message?.info({ message: '已取消更新' })
-  }
+      } else {
+        message?.error({ message: resp.info || '插件更新失败' })
+      }
+    })
+    .catch((error) => {
+      loading.close()
+      stopProgressPolling()
+      message?.error({ message: '更新过程中发生错误：' + (error.message || error) })
+      console.error('[Plugin Store] Update error:', error)
+    })
 }
 
 const handleRemove = async (_i: number, data: PluginData) => {
-  const result = await showCuteConfirm({
-    title: '移除确认',
-    message: `确定要移除这个插件吗`,
-    cancelButtonText: '我再想想',
-    confirmButtonText: '坚定不移必须移除',
-    type: 'warning',
+  const confirmed = await confirmDestructiveAction({
+    title: '移除插件',
+    target: data.name,
+    impact: '该插件将从当前机器人环境卸载',
+    confirmText: '确认移除',
   })
-  if (result) {
-    pollProgress(data.name)
-    const loading = getLoading('.store-content-panel', { text: '正在处理喵...' })
-    activeLoading = loading
+  if (!confirmed) return
 
-    postRequest(`${prefix}/store/remove_plugin`, {
-      service: data.name,
-    })
-      .then((response) => {
-        loading.close()
-        stopProgressPolling()
-        const resp = response.data as APIResponse
-        if (resp.suc) {
-          if (resp.warning) {
-            message?.warning({ message: resp.warning })
-          } else {
-            message?.success({ message: resp.info || '插件移除成功!' })
-            getPluginList()
-          }
-        } else {
-          message?.error({ message: resp.info || '插件移除失败' })
+  pollProgress(data.name)
+  const loading = getLoading('.store-content-panel', { text: '正在处理喵...' })
+  activeLoading = loading
+
+  postRequest(`${prefix}${EP.storeRemovePlugin}`, { service: data.name })
+    .then((response) => {
+      loading.close()
+      stopProgressPolling()
+      const resp = response.data as APIResponse
+      if (resp.suc) {
+        if (resp.warning) message?.warning({ message: resp.warning })
+        else {
+          message?.success({ message: resp.info || '插件移除成功!' })
+          getPluginList()
         }
-      })
-      .catch((error) => {
-        loading.close()
-        stopProgressPolling()
-        message?.error({ message: '移除过程中发生错误：' + (error.message || error) })
-        console.error('[Plugin Store] Remove error:', error)
-      })
-  } else {
-    message?.info({ message: '已取消移除' })
-  }
+      } else {
+        message?.error({ message: resp.info || '插件移除失败' })
+      }
+    })
+    .catch((error) => {
+      loading.close()
+      stopProgressPolling()
+      message?.error({ message: '移除过程中发生错误：' + (error.message || error) })
+      console.error('[Plugin Store] Remove error:', error)
+    })
 }
 
 const handleInstall = async (_i: number, data: PluginData) => {
-  const result = await showCuteConfirm({
-    title: '安装确认',
-    message: `确定要安装这个插件吗？`,
-    cancelButtonText: '我再想想',
-    confirmButtonText: '无视风险继续安装',
-    type: 'warning',
+  const confirmed = await confirmDestructiveAction({
+    title: '安装插件',
+    target: data.name,
+    impact: '将下载并安装此插件及其代码到当前机器人环境',
+    confirmText: '确认安装',
   })
-  if (result) {
-    pollProgress(data.name)
-    const loading = getLoading('.store-content-panel', { text: '正在处理喵...' })
-    activeLoading = loading
+  if (!confirmed) return
 
-    postRequest(`${prefix}/store/install_plugin`, {
-      service: data.name,
-    })
-      .then((response) => {
-        loading.close()
-        stopProgressPolling()
-        const resp = response.data as APIResponse
-        if (resp.suc) {
-          if (resp.warning) {
-            message?.warning({ message: resp.warning })
-          } else {
-            message?.success({ message: resp.info || '插件安装成功!' })
-            getPluginList()
-          }
-        } else {
-          message?.error({ message: resp.info || '插件安装失败' })
+  pollProgress(data.name)
+  const loading = getLoading('.store-content-panel', { text: '正在处理喵...' })
+  activeLoading = loading
+
+  postRequest(`${prefix}${EP.storeInstallPlugin}`, { service: data.name })
+    .then((response) => {
+      loading.close()
+      stopProgressPolling()
+      const resp = response.data as APIResponse
+      if (resp.suc) {
+        if (resp.warning) message?.warning({ message: resp.warning })
+        else {
+          message?.success({ message: resp.info || '插件安装成功!' })
+          getPluginList()
         }
-      })
-      .catch((error) => {
-        loading.close()
-        stopProgressPolling()
-        message?.error({ message: '安装过程中发生错误：' + (error.message || error) })
-        console.error('[Plugin Store] Install error:', error)
-      })
-  } else {
-    message?.info({ message: '已取消安装' })
-  }
+      } else {
+        message?.error({ message: resp.info || '插件安装失败' })
+      }
+    })
+    .catch((error) => {
+      loading.close()
+      stopProgressPolling()
+      message?.error({ message: '安装过程中发生错误：' + (error.message || error) })
+      console.error('[Plugin Store] Install error:', error)
+    })
 }
 
 const handleCommand = (s: string) => {
@@ -872,7 +821,7 @@ const stopProgressPolling = () => {
 const pollProgress = (pluginName: string) => {
   stopProgressPolling()
   const tick = () => {
-    getRequest(`${prefix}/store/get_store_progress`)
+    getRequest(`${prefix}${EP.storeGetStoreProgress}`)
       .then((response) => {
         const resp = response.data as APIResponse
         const list = Array.isArray(resp?.data) ? (resp.data as ProgressItem[]) : []
@@ -896,11 +845,13 @@ onUnmounted(stopProgressPolling)
 
 const getPluginList = () => {
   const loading = getLoading('.store-content-panel')
-  getRequest(`${prefix}/store/get_plugin_store`)
+  storeError.value = ''
+  getRequest(`${prefix}${EP.storeGetPluginStore}`)
     .then((response) => {
       loading.close()
       const resp = response.data as APIResponse
       if (resp && resp.suc) {
+        storeError.value = ''
         if (resp.warning) {
           message?.warning({ message: resp.warning })
         } else {
@@ -920,19 +871,15 @@ const getPluginList = () => {
         }
       } else {
         const errorMsg = resp ? resp.info : '无法获取插件商店列表，请检查网络连接或后端服务。'
-        message?.error({ message: errorMsg || '获取插件商店列表失败' })
-        tableData.value = []
-        installPlugin.value = []
-        authorList.value = []
+        storeError.value = errorMsg || '获取插件商店列表失败'
+        message?.error({ message: storeError.value })
       }
     })
     .catch((error) => {
       loading.close()
-      message?.error({ message: `获取插件商店列表时出错：${error.message || error}` })
+      storeError.value = `获取插件商店列表失败：${error.message || error}`
+      message?.error({ message: storeError.value })
       console.error('[StoreTemplate Error] getPluginList catch:', error)
-      tableData.value = []
-      installPlugin.value = []
-      authorList.value = []
     })
 }
 </script>

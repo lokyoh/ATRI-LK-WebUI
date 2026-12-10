@@ -69,6 +69,7 @@
       v-model:visible="showInstallDependencyDialog"
       title="依赖管理"
       icon-class="download"
+      :confirm-loading="dependencyBusy"
       @confirm="installDependency"
       class="dependency-dialog"
     >
@@ -190,6 +191,7 @@
 </template>
 
 <script setup lang="ts">
+import { EP } from '@/utils/endpoints'
 import { ref, onMounted, onUnmounted, inject } from 'vue'
 import PluginListTemplate from '@/components/plugin/PluginListTemplate.vue'
 import CuteButton from '@/components/ui/CuteButton.vue'
@@ -198,6 +200,7 @@ import NeonInput from '@/components/ui/NeonInput.vue'
 import { getRequest, postRequest } from '@/utils/api'
 import { message } from '@/utils/message'
 import { getLoading } from '@/utils/loading'
+import { confirmDestructiveAction } from '@/utils/confirm'
 
 const prefix = inject<string>('prefix') as string
 
@@ -246,6 +249,7 @@ const showInstallDependencyDialog = ref(false)
 const dependencyName = ref('')
 const installResult = ref('')
 const dependencyOperation = ref('install')
+const dependencyBusy = ref(false)
 
 onMounted(() => {
   window.addEventListener('resize', handleResize)
@@ -268,7 +272,7 @@ function clickPluginType(pluginType: string) {
 }
 
 function getPluginTypes() {
-  getRequest(`${prefix}/plugin/get_plugin_types`)
+  getRequest(`${prefix}${EP.pluginGetPluginTypes}`)
     .then((resp) => {
       const data = resp?.data?.suc ? resp.data.data : null
       const types: ServiceTypeInfo[] = Array.isArray(data) && data.length ? data : []
@@ -300,7 +304,7 @@ function applyPluginTypes(types: ServiceTypeInfo[]) {
 }
 
 function getPluginCount() {
-  getRequest(`${prefix}/plugin/get_plugin_count`)
+  getRequest(`${prefix}${EP.pluginGetPluginCount}`)
     .then((resp) => {
       if (!resp) {
         message.error('获取插件数量失败：无效的响应')
@@ -327,7 +331,8 @@ function getPluginCount() {
     })
 }
 
-function installDependency() {
+async function installDependency() {
+  if (dependencyBusy.value) return
   const dependency = dependencyName.value.trim()
   if (!dependency) {
     message.warning('依赖名称不能为空')
@@ -336,35 +341,38 @@ function installDependency() {
 
   const isInstall = dependencyOperation.value === 'install'
   const operationText = isInstall ? '安装' : '卸载'
+  if (!isInstall) {
+    const confirmed = await confirmDestructiveAction({
+      title: '卸载 Python 依赖',
+      target: dependency,
+      impact: '将从运行环境移除指定依赖，相关插件可能无法正常工作',
+      confirmText: '确认卸载',
+    })
+    if (!confirmed) return
+  }
 
   installResult.value = `正在${operationText}依赖，请稍候...`
-
+  dependencyBusy.value = true
   const loading = getLoading('.result-container')
-
-  postRequest(`${prefix}/plugin/install_dependencies`, {
-    dependencies: dependency.split(/\s+/),
-    handle_type: dependencyOperation.value,
-  })
-    .then((resp) => {
-      loading.close()
-      if (!resp) {
-        installResult.value = `${operationText}失败：无效的响应`
-        return
-      }
-
-      if (resp.data.suc) {
-        installResult.value = resp.data || `${operationText}成功！`
-        message.success(`依赖${operationText}执行成功`)
-      } else {
-        installResult.value = resp.data.info || `${operationText}失败，请查看详细信息`
-        message.error(resp.data.info || `${operationText}依赖失败`)
-      }
+  try {
+    const resp = await postRequest(`${prefix}${EP.pluginInstallDependencies}`, {
+      dependencies: dependency.split(/\s+/),
+      handle_type: dependencyOperation.value,
     })
-    .catch((error) => {
-      loading.close()
-      installResult.value = `${operationText}失败: ${error}`
-      message.error(`请求失败: ${error}`)
-    })
+    if (resp.data.suc) {
+      installResult.value = resp.data.info || `${operationText}成功！`
+      message.success(`依赖${operationText}执行成功`)
+    } else {
+      installResult.value = resp.data.info || `${operationText}失败，请查看详细信息`
+      message.error(resp.data.info || `${operationText}依赖失败`)
+    }
+  } catch (error) {
+    installResult.value = `${operationText}失败: ${error}`
+    message.error(`请求失败: ${error}`)
+  } finally {
+    loading.close()
+    dependencyBusy.value = false
+  }
 }
 </script>
 

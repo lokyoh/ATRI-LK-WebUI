@@ -1,5 +1,21 @@
 <template>
   <div class="min-h-screen" :style="{ background: 'var(--bg-color)' }">
+    <!-- 菜单拉取失败时给出重试入口，而不是留一个空侧边栏 -->
+    <div
+      v-if="menusError"
+      class="fixed top-4 left-1/2 -translate-x-1/2 z-3000 flex items-center gap-3 rounded-lg px-4 py-3 shadow-lg"
+      role="alert"
+      :style="{
+        backgroundColor: 'var(--bg-color-secondary)',
+        border: '1px solid var(--el-color-danger)',
+        color: 'var(--el-color-danger)',
+      }"
+    >
+      <span>菜单加载失败：{{ menusError }}</span>
+      <el-button size="small" type="primary" plain :loading="menusLoading" @click="getMenus">
+        重试
+      </el-button>
+    </div>
     <div class="flex">
       <!-- 侧边栏 -->
       <AppSidebar
@@ -58,6 +74,9 @@
 </template>
 
 <script setup lang="ts">
+import { isTransportError } from '@/utils/api-result'
+import { EP } from '@/utils/endpoints'
+import type { ApiResult } from '@/types/api'
 import { ref, inject, provide, nextTick, watch, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { message } from '@/utils/message'
@@ -75,21 +94,9 @@ interface MenuData {
   menus: MenuItem[]
 }
 
-interface GetMenusResponse {
-  suc: boolean
-  code: number
-  info: string
-  warning?: string
-  data: MenuData
-}
+type GetMenusResponse = ApiResult<MenuData> & { data: MenuData }
 
-interface GetBaseInfoResponse {
-  suc: boolean
-  code: number
-  info: string
-  warning?: string
-  data: BotInfo[]
-}
+type GetBaseInfoResponse = ApiResult<BotInfo[]> & { data: BotInfo[] }
 
 const router = useRouter()
 const route = useRoute()
@@ -101,6 +108,8 @@ const isCollapsed = ref(false)
 const isMobile = ref(false)
 const rvKey = ref(0)
 const menus = ref<MenuItem[]>([])
+const menusError = ref('')
+const menusLoading = ref(false)
 const botList = ref<BotInfo[]>([])
 const botInfo = ref<BotInfo | null>(null)
 const curSelectMenu = ref('')
@@ -182,37 +191,46 @@ function toggleCollapse() {
   }
 }
 
-function getMenus() {
-  getRequest(`${prefix}/menu/get_menus`).then((resp: { data: GetMenusResponse }) => {
-    if (resp.data.suc) {
-      if (resp.data.warning) {
-        message.warning(resp.data.warning)
-      } else {
-        message.success(resp.data.info)
-        menus.value = resp.data.data.menus
-        store.setBotType(resp.data.data.bot_type)
-        if (route.path == '/') {
-          for (const menu of menus.value) {
-            if (menu.default) {
-              curSelectMenu.value = menu.router
-              break
-            }
-          }
-        } else {
-          for (const menu of menus.value) {
-            if (menu.router == route.path) {
-              curSelectMenu.value = menu.router
-            }
-          }
+async function getMenus() {
+  menusLoading.value = true
+  menusError.value = ''
+  try {
+    const resp = await getRequest(`${prefix}${EP.menuGetMenus}`)
+    const payload = resp.data as GetMenusResponse
+    if (!payload.suc || !payload.data) {
+      throw new Error(payload.info || '菜单加载失败')
+    }
+    if (payload.warning) {
+      message.warning(payload.warning)
+    } else {
+      message.success(payload.info)
+    }
+    menus.value = payload.data.menus ?? []
+    store.setBotType(payload.data.bot_type)
+    if (route.path == '/') {
+      for (const menu of menus.value) {
+        if (menu.default) {
+          curSelectMenu.value = menu.router
+          break
         }
       }
     } else {
-      message.error(resp.data.info)
+      for (const menu of menus.value) {
+        if (menu.router == route.path) {
+          curSelectMenu.value = menu.router
+        }
+      }
     }
-  })
+  } catch (error) {
+    console.error('获取菜单失败:', error)
+    menusError.value = error instanceof Error ? error.message : '菜单加载失败'
+    message.error(menusError.value)
+  } finally {
+    menusLoading.value = false
+  }
 }
 async function getBotInfo(bot_id: string | null = null) {
-  getRequest(`${prefix}/main/get_base_info`, {
+  getRequest(`${prefix}${EP.mainGetBaseInfo}`, {
     bot_id,
   }).then((resp: { data: GetBaseInfoResponse }) => {
     if (resp.data.suc) {
@@ -267,6 +285,9 @@ async function getBotInfo(bot_id: string | null = null) {
     } else {
       message.error(resp.data.info)
     }
+  }).catch((error: unknown) => {
+    console.error('getBotInfo error', error)
+    if (!isTransportError(error)) message.error(error instanceof Error ? error.message : '获取机器人信息失败')
   })
 }
 

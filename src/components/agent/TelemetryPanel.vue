@@ -128,17 +128,14 @@
 </template>
 
 <script setup lang="ts">
+import { EP } from '@/utils/endpoints'
+import type { ApiResult } from '@/types/api'
 import { computed, inject, onMounted, ref } from 'vue'
 import { getRequest } from '@/utils/api'
 import { message } from '@/utils/message'
 import type { TelemetrySummary } from '@/types/system'
 
-interface ResultResponse<T> {
-  suc: boolean
-  code: number
-  info: string
-  data?: T
-}
+type ResultResponse<T> = ApiResult<T>
 
 const prefix = inject<string>('prefix', '/atri/api')
 const loading = ref(false)
@@ -172,7 +169,7 @@ const barWidth = (count: number, max: number) =>
 const load = async () => {
   loading.value = true
   try {
-    const response = await getRequest(`${prefix}/agent/get_telemetry`)
+    const response = await getRequest(`${prefix}${EP.agentGetTelemetry}`)
     const payload = response.data as ResultResponse<TelemetrySummary>
     if (payload.suc && payload.data) summary.value = payload.data
     else message.error(payload.info || '获取埋点统计失败')
@@ -187,7 +184,7 @@ const load = async () => {
 const loadRaw = async () => {
   rawLoading.value = true
   try {
-    const response = await getRequest(`${prefix}/agent/get_telemetry_raw`, { date: rawDate.value })
+    const response = await getRequest(`${prefix}${EP.agentGetTelemetryRaw}`, { date: rawDate.value })
     const payload = response.data as ResultResponse<Array<Record<string, unknown>>>
     if (payload.suc) rawLines.value = payload.data || []
     else message.error(payload.info || '读取原始埋点失败')

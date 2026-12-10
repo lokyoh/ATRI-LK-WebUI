@@ -85,6 +85,8 @@
 </template>
 
 <script setup lang="ts">
+import { EP } from '@/utils/endpoints'
+import type { ApiResult } from '@/types/api'
 import { computed, inject, onMounted, ref } from 'vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { ElMessageBox } from 'element-plus'
@@ -93,12 +95,7 @@ import { getRequest, postRequest } from '@/utils/api'
 import { overflowTooltipOptions } from '@/utils/table'
 import { message } from '@/utils/message'
 
-interface ResultResponse<T> {
-  suc: boolean
-  code: number
-  info: string
-  data?: T
-}
+type ResultResponse<T> = ApiResult<T>
 
 const prefix = inject<string>('prefix', '/atri/api')
 const loading = ref(false)
@@ -133,7 +130,7 @@ const formatTime = (timestamp: number) => {
 const loadTasks = async () => {
   loading.value = true
   try {
-    const response = await getRequest(`${prefix}/agent/get_tasks`)
+    const response = await getRequest(`${prefix}${EP.agentGetTasks}`)
     const payload = response.data as ResultResponse<AgentTaskInfo[]>
     if (payload.suc) {
       tasks.value = payload.data || []
@@ -163,7 +160,7 @@ const handleCancel = async (row: AgentTaskInfo) => {
   pending.value = new Set(pending.value)
   try {
     const response = await postRequest(
-      `${prefix}/agent/cancel_task?task_id=${encodeURIComponent(row.id)}`,
+      `${prefix}${EP.agentCancelTask}?task_id=${encodeURIComponent(row.id)}`,
     )
     const payload = response.data as ResultResponse<null>
     if (payload.suc) {

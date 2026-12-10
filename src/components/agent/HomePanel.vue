@@ -137,6 +137,7 @@
   </div>
 </template>
 <script setup lang="ts">
+import { EP } from '@/utils/endpoints'
 import { computed, inject, reactive, ref } from 'vue'
 import { getRequest, postRequest } from '@/utils/api'
 import { message } from '@/utils/message'
@@ -171,7 +172,7 @@ function apply(data: HomeInfo) {
 async function load() {
   loading.value = true
   try {
-    const response = await getRequest(`${prefix}/agent/get_life`)
+    const response = await getRequest(`${prefix}${EP.agentGetLife}`)
     if (response.data.suc) apply(response.data.data.home)
     else message?.error(response.data.info)
   } catch (error) {
@@ -183,7 +184,7 @@ async function load() {
 }
 
 async function submit(action: string, section = '', body = '') {
-  const response = await postRequest(`${prefix}/agent/set_home`, { action, section, content: body })
+  const response = await postRequest(`${prefix}${EP.agentSetHome}`, { action, section, content: body })
   if (!response.data.suc) {
     message?.error(response.data.info)
     return false

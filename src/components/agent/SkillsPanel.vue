@@ -109,10 +109,12 @@
         v-model="editorVisible"
         :title="editorTitle"
         width="720px"
+        :close-on-click-modal="false"
+        :before-close="handleEditorBeforeClose"
         @closed="handleEditorClosed"
       >
-        <el-form :model="editorForm" label-position="top">
-          <el-form-item label="名称">
+        <el-form ref="editorFormRef" :model="editorForm" :rules="editorRules" label-position="top">
+          <el-form-item label="名称" prop="name">
             <el-input
               v-model="editorForm.name"
               :disabled="nameLocked"
@@ -143,7 +145,7 @@
         </el-form>
         <template #footer>
           <span class="dialog-footer">
-            <el-button @click="editorVisible = false">取消</el-button>
+            <el-button @click="closeEditor">取消</el-button>
             <el-button type="primary" :loading="submitting" @click="handleSave">保存</el-button>
           </span>
         </template>
@@ -225,20 +227,19 @@
 </template>
 
 <script setup lang="ts">
+import { EP } from '@/utils/endpoints'
+import type { ApiResult } from '@/types/api'
 import { computed, inject, onMounted, reactive, ref } from 'vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { ElMessageBox } from 'element-plus'
+import type { FormInstance, FormRules } from 'element-plus'
 import type { SkillDetail, SkillInfo, SkillReadPreview, SkillSource } from '@/types/agent'
 import { getRequest, postRequest } from '@/utils/api'
+import { isTransportError } from '@/utils/api-result'
 import { overflowTooltipOptions } from '@/utils/table'
 import { message } from '@/utils/message'
 
-interface ResultResponse<T> {
-  suc: boolean
-  code: number
-  info: string
-  data?: T
-}
+type ResultResponse<T> = ApiResult<T>
 
 const prefix = inject<string>('prefix', '/atri/api')
 const loading = ref(false)
@@ -250,6 +251,24 @@ const editorVisible = ref(false)
 const editorMode = ref<'create' | 'edit'>('create')
 const nameLocked = ref(false)
 const editorForm = reactive({ name: '', description: '', content: '' })
+const editorFormRef = ref<FormInstance>()
+const editorRules: FormRules = {
+  // 内置技能名字锁定，旧数据可能不满足命名规则，此时不再校验
+  name: [
+    {
+      validator: (_rule, value: string, callback) => {
+        if (nameLocked.value) return callback()
+        const text = (value ?? '').trim()
+        if (!text) return callback(new Error('请填写技能名'))
+        if (!/^[a-zA-Z0-9_-]+$/.test(text)) {
+          return callback(new Error('只能包含字母、数字、下划线和短横线'))
+        }
+        callback()
+      },
+      trigger: 'blur',
+    },
+  ],
+}
 
 const viewVisible = ref(false)
 const viewSkill = ref<SkillDetail | null>(null)
@@ -264,7 +283,7 @@ async function loadRead() {
   if (!viewSkill.value) return
   readLoading.value = true
   try {
-    const response = await getRequest(`${prefix}/agent/get_skill_read`, {
+    const response = await getRequest(`${prefix}${EP.agentGetSkillRead}`, {
       name: viewSkill.value.name,
       section: readSection.value || '',
       offset: readSection.value ? 0 : readOffset.value || 0,
@@ -315,7 +334,7 @@ const markPending = (name: string, field: string, on: boolean) => {
 const loadSkills = async () => {
   loading.value = true
   try {
-    const response = await getRequest(`${prefix}/agent/get_skills`)
+    const response = await getRequest(`${prefix}${EP.agentGetSkills}`)
     const payload = response.data as ResultResponse<SkillInfo[]>
     if (payload.suc) {
       skills.value = payload.data || []
@@ -331,13 +350,21 @@ const loadSkills = async () => {
 }
 
 const fetchSkill = async (name: string): Promise<SkillDetail | null> => {
-  const response = await getRequest(`${prefix}/agent/get_skill`, { name })
-  const payload = response.data as ResultResponse<SkillDetail>
-  if (!payload.suc || !payload.data) {
-    message.error(payload.info || `获取技能 ${name} 失败`)
+  try {
+    const response = await getRequest(`${prefix}${EP.agentGetSkill}`, { name })
+    const payload = response.data as ResultResponse<SkillDetail>
+    if (!payload.suc || !payload.data) {
+      message.error(payload.info || `获取技能 ${name} 失败`)
+      return null
+    }
+    return payload.data
+  } catch (error) {
+    console.error('fetchSkill error', error)
+    if (!isTransportError(error)) {
+      message.error(error instanceof Error ? error.message : `获取技能 ${name} 失败`)
+    }
     return null
   }
-  return payload.data
 }
 
 const setState = async (
@@ -356,7 +383,7 @@ const setState = async (
   const field = state.enabled !== undefined ? 'enabled' : 'embedded'
   markPending(name, field, true)
   try {
-    const response = await postRequest(`${prefix}/agent/set_skill_state`, {
+    const response = await postRequest(`${prefix}${EP.agentSetSkillState}`, {
       name,
       ...state,
     })
@@ -382,6 +409,7 @@ const openCreateDialog = () => {
   editorForm.name = ''
   editorForm.description = ''
   editorForm.content = ''
+  editorSnapshot = editorDraft()
   editorVisible.value = true
 }
 
@@ -401,7 +429,7 @@ const handleEdit = async (row: SkillInfo) => {
     }
     const detail = await fetchSkill(row.name)
     try {
-      const response = await postRequest(`${prefix}/agent/save_skill`, {
+      const response = await postRequest(`${prefix}${EP.agentSaveSkill}`, {
         name: row.name,
         description: detail?.description || row.description,
         content: detail?.content || '',
@@ -425,26 +453,57 @@ const handleEdit = async (row: SkillInfo) => {
   editorForm.name = detail.name
   editorForm.description = detail.description
   editorForm.content = detail.content
+  editorSnapshot = editorDraft()
   editorVisible.value = true
 }
 
 const handleEditorClosed = () => {
   submitting.value = false
+  editorSnapshot = ''
+}
+
+/** 打开编辑器时的正文快照：关闭前确认，避免误关丢掉长文 */
+let editorSnapshot = ''
+
+const editorDraft = () =>
+  JSON.stringify([editorForm.name, editorForm.description, editorForm.content])
+
+const confirmDiscardEditor = async () => {
+  if (editorSnapshot === '' || editorSnapshot === editorDraft()) return true
+  try {
+    await ElMessageBox.confirm('有未保存的修改，确定放弃吗？', '放弃修改', {
+      confirmButtonText: '放弃',
+      cancelButtonText: '继续编辑',
+      type: 'warning',
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+const closeEditor = async () => {
+  if (submitting.value) return
+  if (await confirmDiscardEditor()) editorVisible.value = false
+}
+
+const handleEditorBeforeClose = async (done: () => void) => {
+  if (submitting.value) return
+  if (await confirmDiscardEditor()) done()
 }
 
 const handleSave = async () => {
+  const valid = await editorFormRef.value?.validate().catch(() => false)
+  if (!valid) return
+
   const name = editorForm.name.trim()
-  if (!name) {
-    message.error('请填写技能名')
-    return
-  }
   if (!nameLocked.value && name !== editorForm.name) {
     message.error('技能名首尾不能有空白字符')
     return
   }
   submitting.value = true
   try {
-    const response = await postRequest(`${prefix}/agent/save_skill`, {
+    const response = await postRequest(`${prefix}${EP.agentSaveSkill}`, {
       name,
       description: editorForm.description,
       content: editorForm.content,
@@ -452,6 +511,7 @@ const handleSave = async () => {
     const payload = response.data as ResultResponse<SkillInfo>
     if (payload.suc) {
       message.success('保存成功')
+      editorSnapshot = ''
       editorVisible.value = false
       await loadSkills()
     } else {
@@ -481,7 +541,7 @@ const handleDelete = async (row: SkillInfo, restoring: boolean) => {
   }
   try {
     const response = await postRequest(
-      `${prefix}/agent/delete_skill?name=${encodeURIComponent(row.name)}`,
+      `${prefix}${EP.agentDeleteSkill}?name=${encodeURIComponent(row.name)}`,
     )
     const payload = response.data as ResultResponse<null>
     if (payload.suc) {

@@ -205,6 +205,8 @@
 </template>
 
 <script setup lang="ts">
+import { EP } from '@/utils/endpoints'
+import type { ApiResult } from '@/types/api'
 import { computed, inject, onMounted, reactive, ref } from 'vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import {
@@ -219,12 +221,7 @@ import { getRequest, postRequest } from '@/utils/api'
 import { overflowTooltipOptions } from '@/utils/table'
 import { message } from '@/utils/message'
 
-interface ResultResponse<T> {
-  suc: boolean
-  code: number
-  info: string
-  data?: T
-}
+type ResultResponse<T> = ApiResult<T>
 
 const prefix = inject<string>('prefix', '/atri/api')
 const loading = ref(false)
@@ -254,7 +251,7 @@ async function runExplain() {
   if (!name) return
   explainLoading.value = true
   try {
-    const response = await getRequest(`${prefix}/agent/explain_permission`, {
+    const response = await getRequest(`${prefix}${EP.agentExplainPermission}`, {
       function: name,
       level: explainForm.level,
       user_id: explainForm.userId.trim(),
@@ -291,7 +288,7 @@ const rowClassName = ({ row }: { row: FunctionCallingInfo }) =>
 const loadFunctionCallings = async () => {
   loading.value = true
   try {
-    const response = await getRequest(`${prefix}/agent/get_function_callings`)
+    const response = await getRequest(`${prefix}${EP.agentGetFunctionCallings}`)
     const payload = response.data as ResultResponse<FunctionCallingInfo[]>
     if (payload.suc) {
       const all = payload.data || []
@@ -324,7 +321,7 @@ const toggleFunctionCalling = async (name: string, enabled: boolean) => {
   pending.value.add(name)
   pending.value = new Set(pending.value)
   try {
-    const response = await postRequest(`${prefix}/agent/set_function_calling`, {
+    const response = await postRequest(`${prefix}${EP.agentSetFunctionCalling}`, {
       name,
       enabled,
     })

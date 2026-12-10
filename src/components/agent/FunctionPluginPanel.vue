@@ -222,6 +222,8 @@
 </template>
 
 <script setup lang="ts">
+import { EP } from '@/utils/endpoints'
+import type { ApiResult } from '@/types/api'
 import { inject, onMounted, ref } from 'vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import type {
@@ -233,12 +235,7 @@ import { getRequest, postRequest } from '@/utils/api'
 import { overflowTooltipOptions } from '@/utils/table'
 import { message } from '@/utils/message'
 
-interface ResultResponse<T> {
-  suc: boolean
-  code: number
-  info: string
-  data?: T
-}
+type ResultResponse<T> = ApiResult<T>
 
 const prefix = inject<string>('prefix', '/atri/api')
 const loading = ref(false)
@@ -261,7 +258,7 @@ const memberRowClass = (plugin: FunctionPluginInfo) => (row: { missing?: boolean
 const loadPlugins = async () => {
   loading.value = true
   try {
-    const response = await getRequest(`${prefix}/agent/get_function_plugins`)
+    const response = await getRequest(`${prefix}${EP.agentGetFunctionPlugins}`)
     const payload = response.data as ResultResponse<FunctionPluginInfo[]>
     if (payload.suc) {
       plugins.value = payload.data || []
@@ -281,7 +278,7 @@ const togglePlugin = async (plugin: FunctionPluginInfo, enabled: boolean) => {
   plugin.enabled = enabled
   markPending(`plugin:${plugin.name}`, true)
   try {
-    const response = await postRequest(`${prefix}/agent/set_function_plugin`, {
+    const response = await postRequest(`${prefix}${EP.agentSetFunctionPlugin}`, {
       name: plugin.name,
       enabled,
     })
@@ -307,7 +304,7 @@ const toggleSkill = async (skill: PluginSkillInfo, enabled: boolean) => {
   skill.enabled = enabled
   markPending(`skill:${skill.name}`, true)
   try {
-    const response = await postRequest(`${prefix}/agent/set_plugin_skill_state`, {
+    const response = await postRequest(`${prefix}${EP.agentSetPluginSkillState}`, {
       name: skill.name,
       enabled,
     })
@@ -334,7 +331,7 @@ const toggleFunction = async (func: PluginFunctionInfo, enabled: boolean) => {
   func.enabled = enabled
   markPending(`function:${func.name}`, true)
   try {
-    const response = await postRequest(`${prefix}/agent/set_plugin_function_state`, {
+    const response = await postRequest(`${prefix}${EP.agentSetPluginFunctionState}`, {
       name: func.name,
       enabled,
     })

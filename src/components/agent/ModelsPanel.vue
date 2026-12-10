@@ -156,15 +156,21 @@
       </div>
     </div>
 
+    <div v-else-if="providersError" class="empty-state" role="alert">
+      <p>{{ providersError }}</p>
+      <el-button :loading="loading" @click="loadProviders">重试</el-button>
+    </div>
     <div v-else class="empty-state">暂无 Provider，请先添加一个。</div>
 
     <el-dialog
       v-model="providerDialogVisible"
       :title="providerEditMode ? '编辑 Provider' : '添加 Provider'"
+      :before-close="handleProviderBeforeClose"
+      :close-on-click-modal="false"
       width="560px"
     >
-      <el-form :model="providerForm" label-position="top">
-        <el-form-item label="Provider 名称">
+      <el-form ref="providerFormRef" :model="providerForm" :rules="providerRules" label-position="top">
+        <el-form-item label="Provider 名称" prop="provider_name">
           <el-input v-model="providerForm.provider_name" placeholder="例如 siliconflow" />
         </el-form-item>
         <el-form-item label="Provider 类型">
@@ -183,7 +189,7 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="API 地址">
+        <el-form-item label="API 地址" prop="url">
           <el-input
             v-model="providerForm.url"
             :placeholder="providerTypeHint(providerForm.provider_type)"
@@ -209,7 +215,7 @@
       </el-form>
       <template #footer>
         <span class="dialog-footer">
-          <el-button @click="providerDialogVisible = false">取消</el-button>
+          <el-button @click="closeProviderDialog">取消</el-button>
           <el-button type="primary" :loading="submitting" @click="handleSaveProvider"
             >确认</el-button
           >
@@ -220,13 +226,15 @@
     <el-dialog
       v-model="modelDialogVisible"
       :title="modelEditMode ? '编辑模型' : '添加模型'"
+      :before-close="handleModelBeforeClose"
+      :close-on-click-modal="false"
       width="560px"
     >
-      <el-form :model="modelForm" label-position="top">
-        <el-form-item label="显示名称">
+      <el-form ref="modelFormRef" :model="modelForm" :rules="modelRules" label-position="top">
+        <el-form-item label="显示名称" prop="name">
           <el-input v-model="modelForm.name" placeholder="例如 my-model" />
         </el-form-item>
-        <el-form-item label="模型名称">
+        <el-form-item label="模型名称" prop="model">
           <el-input v-model="modelForm.model" placeholder="例如 gpt-4o" />
         </el-form-item>
         <el-form-item label="温度">
@@ -344,7 +352,7 @@
       </el-form>
       <template #footer>
         <span class="dialog-footer">
-          <el-button @click="modelDialogVisible = false">取消</el-button>
+          <el-button @click="closeModelDialog">取消</el-button>
           <el-button type="primary" :loading="submitting" @click="handleSaveModel">确认</el-button>
         </span>
       </template>
@@ -353,8 +361,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onMounted, reactive, ref } from 'vue'
+import { EP } from '@/utils/endpoints'
+import type { ApiResult } from '@/types/api'
+import { computed, inject, nextTick, onMounted, reactive, ref } from 'vue'
 import { ElMessageBox } from 'element-plus'
+import type { FormInstance, FormRules } from 'element-plus'
 import { getRequest, postRequest } from '@/utils/api'
 import { message } from '@/utils/message'
 import type { ModelHealthItem, ModelHealthSnapshot, ModelPricing } from '@/types/agent'
@@ -394,12 +405,7 @@ interface LLMProviderForm {
   models: LLMModel[]
 }
 
-interface ProviderResponse {
-  suc: boolean
-  code: number
-  info: string
-  data?: LLMProvider[]
-}
+type ProviderResponse = ApiResult<LLMProvider[]>
 
 interface TypeOption {
   value: string
@@ -410,26 +416,29 @@ interface TypeOption {
   locked?: boolean
 }
 
-interface TypeOptionsResponse {
-  suc: boolean
-  code: number
-  info: string
-  data?: TypeOption[]
-}
+type TypeOptionsResponse = ApiResult<TypeOption[]>
 
-interface HealthResponse {
-  suc: boolean
-  code: number
-  info: string
-  data?: ModelHealthSnapshot
-}
+type HealthResponse = ApiResult<ModelHealthSnapshot>
 
 const prefix = inject<string>('prefix', '/atri/api')
 const loading = ref(false)
 const submitting = ref(false)
+const providerFormRef = ref<FormInstance>()
+const modelFormRef = ref<FormInstance>()
+
+const providerRules: FormRules = {
+  provider_name: [{ required: true, message: '请填写 Provider 名称', trigger: 'blur' }],
+  url: [{ required: true, message: '请填写 API 地址', trigger: 'blur' }],
+}
+
+const modelRules: FormRules = {
+  name: [{ required: true, message: '请填写显示名称', trigger: 'blur' }],
+  model: [{ required: true, message: '请填写模型名称', trigger: 'blur' }],
+}
 const testingModelName = ref('')
 const typeOptionsLoading = ref(false)
 const providers = ref<LLMProvider[]>([])
+const providersError = ref('')
 const providerTypes = ref<TypeOption[]>([])
 const modelTypes = ref<TypeOption[]>([])
 const cacheFields = ref<TypeOption[]>([])
@@ -444,7 +453,7 @@ const missingRequired = computed<string[]>(() => health.value?.missingRequired ?
 
 const loadHealth = async () => {
   try {
-    const resp = await getRequest(`${prefix}/agent/get_model_health`)
+    const resp = await getRequest(`${prefix}${EP.agentGetModelHealth}`)
     const payload = resp.data as HealthResponse
     if (payload?.suc && payload.data) {
       health.value = payload.data
@@ -582,8 +591,9 @@ const typeColor = (t: string) => typeOption(modelTypes.value, t)?.color || 'info
 
 const loadProviders = async () => {
   loading.value = true
+  providersError.value = ''
   try {
-    const resp = await getRequest(`${prefix}/agent/get_providers`)
+    const resp = await getRequest(`${prefix}${EP.agentGetProviders}`)
     const payload = resp.data as ProviderResponse
 
     if (payload.suc) {
@@ -599,10 +609,12 @@ const loadProviders = async () => {
         }
       }
     } else {
-      message.error(payload.info || '获取 Provider 列表失败')
+      providersError.value = payload.info || '获取 Provider 列表失败'
+      message.error(providersError.value)
     }
   } catch (error) {
     console.error('loadProviders error', error)
+    providersError.value = error instanceof Error ? error.message : '获取 Provider 列表失败'
     message.error('获取 Provider 列表失败')
   } finally {
     loading.value = false
@@ -616,8 +628,8 @@ const refresh = async () => {
 const loadTypeOptions = async () => {
   typeOptionsLoading.value = true
   const [providerResult, modelResult] = await Promise.allSettled([
-    postRequest(`${prefix}/agent/get_provider_type`),
-    postRequest(`${prefix}/agent/get_model_type`),
+    postRequest(`${prefix}${EP.agentGetProviderType}`),
+    postRequest(`${prefix}${EP.agentGetModelType}`),
   ])
 
   if (providerResult.status === 'fulfilled') {
@@ -654,19 +666,80 @@ const cacheLocked = computed(() => cacheFields.value.some((item) => item.locked)
 
 const loadCacheFields = async () => {
   const providerType = activeProvider.value?.provider_type || ''
-  const resp = await postRequest(
-    `${prefix}/agent/get_cache_field?provider_type_name=${encodeURIComponent(providerType)}`,
-  )
-  const payload = resp.data as TypeOptionsResponse
-  if (payload?.suc && Array.isArray(payload.data)) {
-    cacheFields.value = payload.data
-  } else {
-    console.error('loadCacheFields failed', payload?.info)
+  try {
+    const resp = await postRequest(
+      `${prefix}${EP.agentGetCacheField}?provider_type_name=${encodeURIComponent(providerType)}`,
+    )
+    const payload = resp.data as TypeOptionsResponse
+    if (payload?.suc && Array.isArray(payload.data)) {
+      cacheFields.value = payload.data
+    } else {
+      console.error('loadCacheFields failed', payload?.info)
+    }
+  } catch (error) {
+    // 拿不到可选项只影响下拉，不应打断打开弹窗
+    console.error('loadCacheFields error', error)
   }
 }
 
 const selectProvider = (providerName: string) => {
   activeProviderName.value = providerName
+}
+
+// 打开弹窗时的表单快照：有改动时关闭前先确认，避免误点遮罩丢掉编辑
+let providerSnapshot = ''
+let modelSnapshot = ''
+
+const providerDraft = () => JSON.stringify(providerForm)
+const modelDraft = () =>
+  JSON.stringify({
+    form: modelForm,
+    data: modelDataText.value,
+    pricing: pricingForm,
+    enabled: pricingEnabled.value,
+  })
+
+const isDirty = (snapshot: string, current: string) => snapshot !== '' && snapshot !== current
+
+const confirmDiscard = async () => {
+  try {
+    await ElMessageBox.confirm('有未保存的修改，确定放弃吗？', '放弃修改', {
+      confirmButtonText: '放弃',
+      cancelButtonText: '继续编辑',
+      type: 'warning',
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+const closeProviderDialog = async () => {
+  if (submitting.value) return
+  if (isDirty(providerSnapshot, providerDraft()) && !(await confirmDiscard())) return
+  providerSnapshot = ''
+  providerDialogVisible.value = false
+}
+
+const handleProviderBeforeClose = async (done: () => void) => {
+  if (submitting.value) return
+  if (isDirty(providerSnapshot, providerDraft()) && !(await confirmDiscard())) return
+  providerSnapshot = ''
+  done()
+}
+
+const closeModelDialog = async () => {
+  if (submitting.value) return
+  if (isDirty(modelSnapshot, modelDraft()) && !(await confirmDiscard())) return
+  modelSnapshot = ''
+  modelDialogVisible.value = false
+}
+
+const handleModelBeforeClose = async (done: () => void) => {
+  if (submitting.value) return
+  if (isDirty(modelSnapshot, modelDraft()) && !(await confirmDiscard())) return
+  modelSnapshot = ''
+  done()
 }
 
 const openProviderDialog = (provider?: LLMProvider | null) => {
@@ -697,6 +770,8 @@ const openProviderDialog = (provider?: LLMProvider | null) => {
       models: [],
     })
   }
+  providerSnapshot = providerDraft()
+  void nextTick(() => providerFormRef.value?.clearValidate())
 }
 
 const openModelDialog = async (model?: LLMModel | null) => {
@@ -736,28 +811,26 @@ const openModelDialog = async (model?: LLMModel | null) => {
     })
   }
   modelDataText.value = JSON.stringify(modelForm.data || {}, null, 2)
+  void nextTick(() => modelFormRef.value?.clearValidate())
+  // 先立基线：loadCacheFields 失败也不能让脏检查失效
+  modelSnapshot = modelDraft()
   await loadCacheFields()
   if (cacheLocked.value && cacheFields.value[0]) {
     modelForm.cache_field = cacheFields.value[0].value
+    modelSnapshot = modelDraft()
   }
 }
 
 const handleSaveProvider = async () => {
-  if (!providerForm.provider_name.trim()) {
-    message.warning('请输入 Provider 名称')
-    return
-  }
-  if (!providerForm.url.trim()) {
-    message.warning('请输入 API 地址')
-    return
-  }
+  const valid = await providerFormRef.value?.validate().catch(() => false)
+  if (!valid) return
 
   submitting.value = true
   try {
     if (providerEditMode.value) {
       // 改名也走 set_provider：后端会保留现有密钥，并在成功后删除旧名称。
       const resp = await postRequest(
-        `${prefix}/agent/set_provider?provider_name=${encodeURIComponent(providerOriginalName.value || providerForm.provider_name)}`,
+        `${prefix}${EP.agentSetProvider}?provider_name=${encodeURIComponent(providerOriginalName.value || providerForm.provider_name)}`,
         {
           provider_name: providerForm.provider_name,
           provider_type: providerForm.provider_type,
@@ -768,6 +841,7 @@ const handleSaveProvider = async () => {
       )
       if (resp.data?.suc) {
         message.success(resp.data.info || '修改 Provider 成功')
+        providerSnapshot = ''
         providerDialogVisible.value = false
         await refresh()
       } else {
@@ -775,7 +849,7 @@ const handleSaveProvider = async () => {
       }
     } else {
       // add new
-      const payload = await postRequest(`${prefix}/agent/add_provider`, {
+      const payload = await postRequest(`${prefix}${EP.agentAddProvider}`, {
         provider_name: providerForm.provider_name,
         provider_type: providerForm.provider_type,
         url: providerForm.url.trim(),
@@ -784,6 +858,7 @@ const handleSaveProvider = async () => {
       })
       if (payload.data?.suc) {
         message.success(payload.data.info || '添加 Provider 成功')
+        providerSnapshot = ''
         providerDialogVisible.value = false
         await refresh()
       } else {
@@ -805,10 +880,8 @@ const handleSaveModel = async () => {
     message.warning('请先选择 Provider')
     return
   }
-  if (!modelForm.name.trim() || !modelForm.model.trim()) {
-    message.warning('请完整填写模型名称')
-    return
-  }
+  const valid = await modelFormRef.value?.validate().catch(() => false)
+  if (!valid) return
 
   const normalizedTypes = normalizeModelTypes(modelForm.type)
   if (!normalizedTypes.length) {
@@ -832,7 +905,7 @@ const handleSaveModel = async () => {
     }
   }
 
-// 计费配置：关闭开关即写入 null（不计费）；开启时三项单价必须为非负有限数
+  // 计费配置：关闭开关即写入 null（不计费）；开启时三项单价必须为非负有限数
   let pricingPayload: ModelPricing | null = null
   if (pricingEnabled.value) {
     const pricing = normalizePricing(pricingForm)
@@ -845,20 +918,25 @@ const handleSaveModel = async () => {
   }
 
   const keySelectors = normalizeKeySelectors(modelForm.api_key)
+  const nextName = modelForm.name.trim()
+  // 后端 add_model 同名即覆盖：新增同名也要拦下来，不能静默替换已有模型
+  if (
+    nextName !== modelOriginalName.value &&
+    activeProvider.value.models.some((model) => model.name === nextName)
+  ) {
+    message.error(`模型名称「${nextName}」已存在`)
+    return
+  }
 
   submitting.value = true
+  const wasEditing = modelEditMode.value
+  const originalName = modelOriginalName.value
+  const providerName = activeProvider.value.provider_name
   try {
-    if (modelEditMode.value && modelOriginalName.value) {
-      // delete old then add new (handles rename)
-      await postRequest(
-        `${prefix}/agent/del_model?provider_name=${encodeURIComponent(activeProvider.value.provider_name)}&model_name=${encodeURIComponent(modelOriginalName.value)}`,
-      )
-    }
-
     const payload = await postRequest(
-      `${prefix}/agent/add_model?provider_name=${encodeURIComponent(activeProvider.value.provider_name)}`,
+      `${prefix}${EP.agentAddModel}?provider_name=${encodeURIComponent(providerName)}`,
       {
-        name: modelForm.name,
+        name: nextName,
         model: modelForm.model,
         temperature: modelForm.temperature,
         type: normalizedTypes.length === 1 ? normalizedTypes[0] : normalizedTypes,
@@ -871,19 +949,33 @@ const handleSaveModel = async () => {
     )
 
     if (payload.data?.suc) {
-      message.success(payload.data.info || (modelEditMode.value ? '修改模型成功' : '添加模型成功'))
+      if (wasEditing && originalName !== nextName) {
+        try {
+          const deleteResponse = await postRequest(
+            `${prefix}${EP.agentDelModel}?provider_name=${encodeURIComponent(providerName)}&model_name=${encodeURIComponent(originalName)}`,
+          )
+          if (!deleteResponse.data?.suc) {
+            message.warning(deleteResponse.data?.info || '旧模型未能清理，请检查模型列表')
+          }
+        } catch (error) {
+          console.error('delete renamed model error', error)
+          message.warning('新模型已保存，但旧模型删除失败，请手动检查模型列表')
+        }
+      }
+      modelSnapshot = ''
       modelDialogVisible.value = false
+      modelEditMode.value = false
+      modelOriginalName.value = ''
+      message.success(payload.data.info || (wasEditing ? '修改模型成功' : '添加模型成功'))
       await refresh()
     } else {
-      message.error(payload.data?.info || (modelEditMode.value ? '修改模型失败' : '添加模型失败'))
+      message.error(payload.data?.info || (wasEditing ? '修改模型失败' : '添加模型失败'))
     }
   } catch (error) {
     console.error('saveModel error', error)
-    message.error(modelEditMode.value ? '修改模型失败' : '添加模型失败')
+    message.error(wasEditing ? '修改模型失败' : '添加模型失败')
   } finally {
     submitting.value = false
-    modelEditMode.value = false
-    modelOriginalName.value = ''
   }
 }
 
@@ -902,7 +994,7 @@ const handleDeleteProvider = async () => {
     )
 
     const payload = await postRequest(
-      `${prefix}/agent/del_provider?provider_name=${encodeURIComponent(activeProvider.value.provider_name)}`,
+      `${prefix}${EP.agentDelProvider}?provider_name=${encodeURIComponent(activeProvider.value.provider_name)}`,
     )
     if (payload.data?.suc) {
       message.success(payload.data.info || '删除 Provider 成功')
@@ -929,7 +1021,7 @@ const handleDeleteModel = async (modelName: string) => {
     })
 
     const payload = await postRequest(
-      `${prefix}/agent/del_model?provider_name=${encodeURIComponent(activeProvider.value.provider_name)}&model_name=${encodeURIComponent(modelName)}`,
+      `${prefix}${EP.agentDelModel}?provider_name=${encodeURIComponent(activeProvider.value.provider_name)}&model_name=${encodeURIComponent(modelName)}`,
     )
     if (payload.data?.suc) {
       message.success(payload.data.info || '删除模型成功')
@@ -951,7 +1043,7 @@ const handleTestModel = async (model: LLMModel) => {
   testingModelName.value = model.name
   try {
     const response = await postRequest(
-      `${prefix}/agent/test_model?provider_name=${encodeURIComponent(activeProvider.value.provider_name)}&model_name=${encodeURIComponent(model.name)}`,
+      `${prefix}${EP.agentTestModel}?provider_name=${encodeURIComponent(activeProvider.value.provider_name)}&model_name=${encodeURIComponent(model.name)}`,
     )
     if (response.data?.suc) {
       message.success(response.data.info || 'API 测试成功')

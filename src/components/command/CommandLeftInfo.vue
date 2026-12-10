@@ -86,6 +86,9 @@
 </template>
 
 <script setup lang="ts">
+import { isTransportError } from '@/utils/api-result'
+import { EP } from '@/utils/endpoints'
+import type { ApiResult } from '@/types/api'
 import { computed, inject } from 'vue'
 import SvgIcon from '../SvgIcon/SvgIcon.vue'
 import { getLoading } from '@/utils/loading'
@@ -94,36 +97,47 @@ import BotStatusConfig from '@/components/command/BotStatusConfig.vue'
 import BotSwitcher from '@/components/command/BotSwitcher.vue'
 import { message } from '@/utils/message'
 import { useMainStore } from '@/stores/main'
+import { confirmDestructiveAction } from '@/utils/confirm'
 
 const store = useMainStore()
 const prefix = inject('prefix') as string
 
-interface ChangeBotStatusResponse {
-  suc: boolean
-  info: string
-  warning?: string
-}
+type ChangeBotStatusResponse = ApiResult
 
 const botInfo = computed(() => store.botInfo)
 
-function handleBotStatus() {
-  const loading = getLoading('.left-info-container')
+async function handleBotStatus() {
+  const targetStatus = !botInfo.value?.status
+  const action = targetStatus ? '启动' : '关闭'
+  const confirmed = await confirmDestructiveAction({
+    title: `${action}全局服务`,
+    target: `Bot ${botInfo.value?.self_id ?? '当前账号'}`,
+    impact: targetStatus ? '启动全局机器人服务' : '关闭全部机器人服务',
+    confirmText: `确认${action}`,
+  })
+  if (!confirmed) return
 
-  postRequest(`${prefix}/main/change_bot_status`, {
+  const loading = getLoading('.left-info-container')
+  postRequest(`${prefix}${EP.mainChangeBotStatus}`, {
     bot_id: botInfo.value?.self_id,
-    status: !botInfo.value?.status,
+    status: targetStatus,
   }).then((resp: { data: ChangeBotStatusResponse }) => {
     if (resp.data.suc) {
       if (resp.data.warning) {
         message.warning(resp.data.warning)
       } else {
         message.success(resp.data.info)
-        botInfo.value!.status = !botInfo.value!.status
+        botInfo.value!.status = targetStatus
       }
     } else {
       message.error(resp.data.info)
     }
-  }).finally(() => loading.close())
+  })
+    .catch((error: unknown) => {
+      console.error('changeBotStatus error', error)
+      if (!isTransportError(error)) message.error(error instanceof Error ? error.message : '切换全局开关失败')
+    })
+    .finally(() => loading.close())
 }
 
 </script>

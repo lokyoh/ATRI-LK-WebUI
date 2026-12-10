@@ -101,6 +101,8 @@ import { computed, inject, ref, watch } from 'vue'
 import { Delete, Plus } from '@element-plus/icons-vue'
 import { getRequest, postRequest } from '@/utils/api'
 import { message } from '@/utils/message'
+import type { ApiResult } from '@/types/api'
+import { EP } from '@/utils/endpoints'
 
 type ConfigScope = 'bot' | 'global'
 
@@ -117,13 +119,6 @@ interface StatusConfig {
   user_black_list: string[]
   group_white_list: string[]
   user_white_list: string[]
-}
-
-interface ApiResult<T> {
-  suc: boolean
-  info: string
-  warning?: string
-  data?: T
 }
 
 const props = defineProps<Props>()
@@ -219,7 +214,7 @@ async function loadConfig() {
 
   loading.value = true
   try {
-    const endpoint = isGlobal.value ? '/main/get_global_config' : '/main/get_bot_config'
+    const endpoint = isGlobal.value ? EP.mainGetGlobalConfig : EP.mainGetBotConfig
     const params = isGlobal.value ? undefined : { bot_id: props.botId }
     const resp = await getRequest(`${prefix}${endpoint}`, params)
     const result = resp.data as ApiResult<StatusConfig>
@@ -254,7 +249,7 @@ async function saveConfig() {
 
   saving.value = true
   try {
-    const endpoint = isGlobal.value ? '/main/update_global_config' : '/main/update_bot_config'
+    const endpoint = isGlobal.value ? EP.mainUpdateGlobalConfig : EP.mainUpdateBotConfig
     const data = isGlobal.value
       ? payload
       : {

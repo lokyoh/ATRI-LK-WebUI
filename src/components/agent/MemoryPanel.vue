@@ -169,6 +169,8 @@
 </template>
 
 <script setup lang="ts">
+import { EP } from '@/utils/endpoints'
+import type { ApiResult } from '@/types/api'
 import { inject, onMounted, reactive, ref } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { getRequest, postRequest } from '@/utils/api'
@@ -181,12 +183,7 @@ import type {
   MemoryVectorStatus,
 } from '@/types/system'
 
-interface ResultResponse<T> {
-  suc: boolean
-  code: number
-  info: string
-  data?: T
-}
+type ResultResponse<T> = ApiResult<T>
 
 const prefix = inject<string>('prefix', '/atri/api')
 const loading = ref(false)
@@ -219,7 +216,7 @@ const formatTime = (stamp: number) => {
 const loadPage = async () => {
   // 分页翻页是独立入口，网络失败要自己兜住，不能留给未处理的 rejection
   try {
-    const response = await getRequest(`${prefix}/agent/get_memories`, {
+    const response = await getRequest(`${prefix}${EP.agentGetMemories}`, {
       keyword: filters.keyword,
       chat_id: filters.chatId,
       subject: filters.subject,
@@ -239,14 +236,18 @@ const loadPage = async () => {
 }
 
 const loadStats = async () => {
-  const response = await getRequest(`${prefix}/agent/get_memory_stats`)
-  const payload = response.data as ResultResponse<MemoryStats>
-  if (payload.suc && payload.data) stats.value = payload.data
+  try {
+    const response = await getRequest(`${prefix}${EP.agentGetMemoryStats}`)
+    const payload = response.data as ResultResponse<MemoryStats>
+    if (payload.suc && payload.data) stats.value = payload.data
+  } catch (error) {
+    console.error('loadStats error', error)
+  }
 }
 
 const loadVectorStatus = async () => {
   try {
-    const response = await getRequest(`${prefix}/agent/get_memory_vector_status`)
+    const response = await getRequest(`${prefix}${EP.agentGetMemoryVectorStatus}`)
     const payload = response.data as ResultResponse<MemoryVectorStatus>
     if (payload.suc && payload.data) vectorStatus.value = payload.data
   } catch (error) {
@@ -274,7 +275,7 @@ const handleBackfill = async () => {
   backfilling.value = true
   try {
     const response = await postRequest(
-      `${prefix}/agent/backfill_memory_vectors?limit=${BACKFILL_BATCH}`,
+      `${prefix}${EP.agentBackfillMemoryVectors}?limit=${BACKFILL_BATCH}`,
       {},
     )
     const payload = response.data as ResultResponse<MemoryVectorBackfill>

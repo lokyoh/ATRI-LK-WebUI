@@ -147,6 +147,9 @@
 </template>
 
 <script setup lang="ts">
+import { isTransportError } from '@/utils/api-result'
+import { EP } from '@/utils/endpoints'
+import type { ApiResult } from '@/types/api'
 import { ref, computed, onMounted, onUnmounted, nextTick, inject } from 'vue'
 import EventBus from '@/utils/event-bus'
 import { debounce } from 'lodash'
@@ -172,37 +175,19 @@ interface config {
   session_expire_timeout: string
   nicknames?: string
 }
-interface getNonebotConfigResponse {
-  suc: boolean
-  code: number
-  info: string
-  warning?: string
-  data: config
-}
+type getNonebotConfigResponse = ApiResult<config> & { data: config }
 interface activeGroup {
   group_id: string
   name: string
   chat_num: number
   ava_img: string
 }
-interface getActiveGroupResponse {
-  suc: boolean
-  code: number
-  info: string
-  warning?: string
-  data: activeGroup[]
-}
+type getActiveGroupResponse = ApiResult<activeGroup[]> & { data: activeGroup[] }
 interface hotPlugin {
   name: string
   count: number
 }
-interface getHotPluginResponse {
-  suc: boolean
-  code: number
-  info: string
-  warning?: string
-  data: hotPlugin[]
-}
+type getHotPluginResponse = ApiResult<hotPlugin[]> & { data: hotPlugin[] }
 
 const timeTypes = ref([
   { label: '全部', value: 'all' },
@@ -395,11 +380,11 @@ function handleResize() {
 
 function getNonebotConfig() {
   const loading = getLoading('.base-border')
-  getRequest(`${prefix}/dashboard/get_nonebot_config`).then(
+  getRequest(`${prefix}${EP.dashboardGetNonebotConfig}`).then(
     (resp: { data: getNonebotConfigResponse }) => {
       if (resp.data.suc) {
         if (resp.data.warning) {
-          message.warning(resp.data.info)
+          message.warning(resp.data.warning ?? resp.data.info)
         } else {
           // 读取成功不弹提示（数据已经渲染出来了）
           botConfig.value = resp.data.data
@@ -412,7 +397,12 @@ function getNonebotConfig() {
         message.error(resp.data.info)
       }
     },
-  ).finally(() => loading.close())
+  )
+    .catch((error: unknown) => {
+      console.error('getNonebotConfig error', error)
+      if (!isTransportError(error)) message.error(error instanceof Error ? error.message : '获取配置失败')
+    })
+    .finally(() => loading.close())
 }
 
 function clickGroupType(type: string) {
@@ -438,13 +428,13 @@ function getActiveGroupData(date_type: string | null = null, no_loading = false)
   if (!no_loading) {
     loading = getLoading('.active-group')
   }
-  getRequest(`${prefix}/main/get_active_group`, {
+  getRequest(`${prefix}${EP.mainGetActiveGroup}`, {
     date_type,
   }).then((resp: { data: getActiveGroupResponse }) => {
     if (resp.data.suc) {
       if (resp.data.warning) {
         if (loading) {
-          message.warning(resp.data.info)
+          message.warning(resp.data.warning ?? resp.data.info)
         }
       } else {
         const tmpOpt = getChartOption()
@@ -514,7 +504,12 @@ function getActiveGroupData(date_type: string | null = null, no_loading = false)
         message.error(resp.data.info)
       }
     }
-  }).finally(() => loading?.close())
+  })
+    .catch((error: unknown) => {
+      console.error('getActiveGroupData error', error)
+      if (loading && !isTransportError(error)) message.error(error instanceof Error ? error.message : '获取群聊数据失败')
+    })
+    .finally(() => loading?.close())
 }
 
 function clickHotPluginType(type: string) {
@@ -537,12 +532,12 @@ function getHotPlugin(date_type: string | null = null) {
     date_type = null
   }
   const loading = getLoading('.hot-plugin')
-  getRequest(`${prefix}/main/get_hot_plugin`, {
+  getRequest(`${prefix}${EP.mainGetHotPlugin}`, {
     date_type,
   }).then((resp: { data: getHotPluginResponse }) => {
     if (resp.data.suc) {
       if (resp.data.warning) {
-        message.warning(resp.data.info)
+        message.warning(resp.data.warning ?? resp.data.info)
       } else {
         const tmpOpt = getChartOption()
         const hotPluginList: string[] = []
@@ -607,7 +602,12 @@ function getHotPlugin(date_type: string | null = null) {
     } else {
       message.error(resp.data.info)
     }
-  }).finally(() => loading.close())
+  })
+    .catch((error: unknown) => {
+      console.error('getHotPlugin error', error)
+      if (!isTransportError(error)) message.error(error instanceof Error ? error.message : '获取热门插件失败')
+    })
+    .finally(() => loading.close())
 }
 </script>
 

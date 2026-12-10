@@ -125,6 +125,8 @@
 </template>
 
 <script setup lang="ts">
+import { EP } from '@/utils/endpoints'
+import type { ApiResult } from '@/types/api'
 import { AnsiUp } from 'ansi_up'
 import { useMainStore } from '@/stores/main'
 import { ref, onMounted, onUnmounted, nextTick, inject, computed } from 'vue'
@@ -161,17 +163,13 @@ interface queryChatCallCount {
   call_day: number
   [key: string]: number
 }
-interface dashboardStatsResponse {
-  suc: boolean
-  code: number
-  info: string
-  warning?: string
-  data: {
-    count: queryChatCallCount
-    all: allChatAndCallCount
-    month: chatCallMonthCount
-  }
+type dashboardStatsData = {
+  count: queryChatCallCount
+  all: allChatAndCallCount
+  month: chatCallMonthCount
 }
+
+type dashboardStatsResponse = ApiResult<dashboardStatsData> & { data: dashboardStatsData }
 
 const systemCards = ref([
   {
@@ -375,7 +373,7 @@ async function fetchDashboardStats(no_loading = false) {
     loading = getLoading('.detail-more')
   }
   try {
-    const resp = await getRequest(`${prefix}/dashboard/get_dashboard_stats`)
+    const resp = await getRequest(`${prefix}${EP.dashboardGetDashboardStats}`)
     const data = (resp as { data: dashboardStatsResponse }).data
     if (data.suc) {
       if (data.warning) {

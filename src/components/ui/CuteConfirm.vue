@@ -1,5 +1,5 @@
 <template>
-  <div v-if="visible" class="cute-dialog-overlay" @click.self="handleOverlayClick">
+  <div v-if="visible" class="cute-dialog-overlay" @click.self="handleOverlayClick" @keydown="handleKeydown">
     <div class="cute-dialog">
       <div class="cute-dialog-header">
         <span class="cute-dialog-title">
@@ -27,6 +27,7 @@
           :plain="false"
           :solid="true"
           @click="handleCancel"
+          :disabled="loading"
           class="w-full md:w-auto cancel-button"
           :style="{
             backgroundColor: 'var(--el-fill-color-light)',
@@ -44,6 +45,8 @@
         <cute-button
           type="primary"
           @click="handleConfirm"
+          :loading="loading"
+          :disabled="loading"
           class="w-full md:w-auto confirm-button"
           :icon="type === 'warning' ? 'warning' : type === 'error' ? 'error' : 'confirm'"
           :iconColor="'#ffffff'"
@@ -59,6 +62,7 @@
 </template>
 
 <script setup lang="ts">
+import { onBeforeUnmount, onMounted } from 'vue'
 import CuteButton from './CuteButton.vue'
 import SvgIcon from '../SvgIcon/SvgIcon.vue'
 
@@ -71,6 +75,7 @@ interface Props {
   showCancelButton?: boolean
   closeOnClickOverlay?: boolean
   type?: 'info' | 'warning' | 'error'
+  loading?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -83,17 +88,27 @@ const props = withDefaults(defineProps<Props>(), {
 
 const emit = defineEmits(['confirm', 'cancel'])
 
+const handleKeydown = (event: KeyboardEvent) => {
+  if (!props.visible || event.key !== 'Escape') return
+  event.preventDefault()
+  handleCancel()
+}
+
+onMounted(() => window.addEventListener('keydown', handleKeydown))
+onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown))
+
 const handleConfirm = () => {
+  if (props.loading) return
   emit('confirm')
-  emit('cancel')
 }
 
 const handleCancel = () => {
+  if (props.loading) return
   emit('cancel')
 }
 
 const handleOverlayClick = () => {
-  if (props.closeOnClickOverlay) {
+  if (props.closeOnClickOverlay && !props.loading) {
     handleCancel()
   }
 }

@@ -2,6 +2,10 @@ import { cloneDeep } from "lodash";
 
 // 获取CSS变量值的辅助函数
 export function getCssVar(name: string) {
+  // 非浏览器环境（单测）没有 getComputedStyle
+  if (typeof getComputedStyle !== "function" || typeof document === "undefined") {
+    return "#000000";
+  }
   const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   return value || "#000000"; // 如果获取不到值，返回黑色作为默认值
 }

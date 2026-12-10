@@ -50,6 +50,7 @@
         >
           <NormalButton
             v-if="showCancel"
+            :disabled="confirmLoading"
             @click="handleCancel"
             class="fm-cancel-btn"
             :text="cancelText"
@@ -58,7 +59,8 @@
             @click="handleConfirm"
             class="fm-confirm-btn"
             :class="confirmBtnClass"
-            :text="confirmText"
+            :text="confirmLoading ? '处理中…' : confirmText"
+            :disabled="confirmDisabled || confirmLoading"
           />
         </div>
       </div>
@@ -81,6 +83,8 @@ interface Props {
   showCancel?: boolean
   closeOnClickModal?: boolean
   width?: 'md' | 'lg' | 'xl'
+  confirmLoading?: boolean
+  confirmDisabled?: boolean
   /** 弹窗宽度。默认 md（原行为），内容多的页面用 lg / xl */
 }
 
@@ -93,6 +97,8 @@ const props = withDefaults(defineProps<Props>(), {
   showCancel: true,
   closeOnClickModal: false,
   width: 'md',
+  confirmLoading: false,
+  confirmDisabled: false,
 })
 
 const widthClass = computed(() => {
@@ -147,11 +153,13 @@ function handleClose() {
 }
 
 function handleCancel() {
+  if (props.confirmLoading) return
   emit('cancel')
   handleClose()
 }
 
 function handleConfirm() {
+  if (props.confirmDisabled || props.confirmLoading) return
   emit('confirm')
 }
 </script>

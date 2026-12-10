@@ -8,7 +8,6 @@ import piniaPluginPersistedstate from "pinia-plugin-persistedstate";
 // global.css 进入 head，把 global.css 里没有 !important 的覆盖规则反盖掉。
 // 实测整份 index.css 与按组件注入的总量只差约 24kB，不值得为此改变层叠顺序。
 import "element-plus/dist/index.css";
-import "default-passive-events";
 import "@/assets/css/global.css";
 import "@/styles/theme.scss";
 import "@/assets/tailwind.css";

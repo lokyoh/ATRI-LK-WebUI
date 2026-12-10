@@ -2,6 +2,7 @@ import { ref } from "vue";
 import { defineStore } from "pinia";
 import { AnsiUp } from "ansi_up";
 import { buildWsHandshake } from "@/utils/api";
+import { decideSeq, type SeqState } from "@/utils/log-seq";
 import logWebSocket from "@/utils/websocket/log-websocket.ts";
 
 export type LogLevel = "info" | "warn" | "error" | "debug";
@@ -25,9 +26,29 @@ const FLUSH_INTERVAL = 150;
 const ANSI_PATTERN = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
 
 let seq = 0;
-/** 当前推送流的后端启动标识 + 已收到的最大 seq（重连握手续传用） */
-let lastBoot = "";
-let lastSeq = 0;
+/** 推送流的 boot/seq 断点状态，重连握手续传用 */
+let seqState: SeqState = {
+  lastBoot: "",
+  lastSeq: 0,
+  resumeInFlight: false,
+  resumeCooldownUntil: 0,
+};
+/** 缺口续传由 store 注册：断开重连时握手会带上最新的 lastSeq */
+let requestResume: (() => void) | null = null;
+/** 每次建连后的首帧标记：首帧缺口不触发续传 */
+let awaitingFirstFrame = true;
+/** 待插入的缺口提示（parsePayload 是纯函数，由 store 在 append 时落库） */
+const pendingNotices: LogEntry[] = [];
+
+function pushNotice(text: string, level: LogLevel = "warn") {
+  pendingNotices.push({
+    id: seq++,
+    time: fallbackTime(),
+    level,
+    text,
+    html: ansiUp.ansi_to_html(text),
+  });
+}
 
 // 单实例维护跨行的 ANSI 颜色状态（与流式日志的推送顺序一致）
 const ansiUp = new AnsiUp();
@@ -96,15 +117,23 @@ function parsePayload(raw: string): LogEntry | null {
     if (typeof data.text === "string") {
       const text = cleanText(data.text);
       if (!text) return null;
-      // 推送流有序，直接覆盖；boot 变化说明后端重启，seq 空间重置
-      if (typeof data.boot === "string" && data.boot) {
-        if (data.boot !== lastBoot) {
-          lastBoot = data.boot;
-          lastSeq = 0;
-        }
+      const decision = decideSeq(
+        { boot: data.boot, seq: data.seq },
+        seqState,
+        Date.now(),
+        // 刚连上的首帧不再触发续传：服务端已经按 since 回放过，补不回来就是补不回来
+        requestResume !== null && !awaitingFirstFrame,
+      );
+      seqState = decision.state;
+      if (decision.kind === "skip") return null;
+      if (decision.kind === "resume") {
+        // 带旧 lastSeq 重连续传，当前帧由回放补齐
+        requestResume?.();
+        return null;
       }
-      if (typeof data.seq === "number" && data.seq > 0) {
-        lastSeq = data.seq;
+      if (typeof data.seq === "number" && data.seq > 0) awaitingFirstFrame = false;
+      if (decision.kind === "notice") {
+        pushNotice(`有 ${decision.gap} 条日志未收录：服务端只保留最近的日志缓冲`);
       }
       return {
         id: seq++,
@@ -157,13 +186,23 @@ export const useLogStore = defineStore("logs", () => {
     }
   }
 
-  function append(raw: string) {
-    const entry = parsePayload(raw);
-    if (!entry) return;
-    pending.push(entry);
+  function scheduleFlush() {
     if (!flushTimer) {
       flushTimer = setTimeout(flush, FLUSH_INTERVAL);
     }
+  }
+
+  function drainNotices() {
+    if (!pendingNotices.length) return;
+    pending.push(...pendingNotices.splice(0, pendingNotices.length));
+  }
+
+  function append(raw: string) {
+    const entry = parsePayload(raw);
+    // 缺口续传会丢弃触发帧并重连，此时也可能同时产生一条丢失提示
+    drainNotices();
+    if (entry) pending.push(entry);
+    if (pending.length) scheduleFlush();
   }
 
   function clear() {
@@ -176,20 +215,31 @@ export const useLogStore = defineStore("logs", () => {
   }
 
   function start() {
+    awaitingFirstFrame = true;
+    // 缺口续传：断开后立即用最新 lastSeq 重连，握手报文会带上 since
+    requestResume = () => {
+      logWebSocket.close();
+      start();
+    };
     logWebSocket.connect(
       (message) => append(message),
       (state) => {
         connection.value = state;
+        if (state === "connected") awaitingFirstFrame = true;
       },
       // 握手报文：token + 启动标识 + 断点；boot 与服务端一致才按 since 续传
       () =>
         buildWsHandshake(
-          lastBoot ? { boot: lastBoot, since: lastSeq } : undefined,
+          seqState.lastBoot
+            ? { boot: seqState.lastBoot, since: seqState.lastSeq }
+            : undefined,
         ),
     );
   }
 
   function stop() {
+    requestResume = null;
+    seqState = { ...seqState, resumeInFlight: false };
     logWebSocket.close();
     connection.value = "offline";
   }

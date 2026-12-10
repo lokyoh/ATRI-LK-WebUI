@@ -174,6 +174,7 @@
 </template>
 
 <script setup lang="ts">
+import { EP } from '@/utils/endpoints'
 import { computed, inject, onMounted, ref } from 'vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { getRequest } from '@/utils/api'
@@ -353,7 +354,7 @@ const getSummaryDateRange = (period: SummaryPeriod) => {
 
 const loadPricing = async () => {
   try {
-    const response = await getRequest(`${prefix}/agent/get_model_pricing`)
+    const response = await getRequest(`${prefix}${EP.agentGetModelPricing}`)
     const payload = response.data as ModelPricingResponse
     pricingByModel.value = payload.suc ? payload.data || {} : {}
     if (!payload.suc) {
@@ -371,7 +372,7 @@ const loadUsage = async () => {
   try {
     const [, usageResponse] = await Promise.all([
       loadPricing(),
-      getRequest(`${prefix}/agent/get_token_usage`),
+      getRequest(`${prefix}${EP.agentGetTokenUsage}`),
     ])
     const payload = usageResponse.data as TokenUsageResponse
     if (payload.suc) {
